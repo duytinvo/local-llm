@@ -59,6 +59,7 @@ class LocalServer:
         self._start_task: asyncio.Task | None = None
         self._stop_task: asyncio.Task | None = None
         self._watch_task: asyncio.Task | None = None
+        self._closed = False
 
     # ---- status -------------------------------------------------------------
 
@@ -96,10 +97,19 @@ class LocalServer:
     async def ensure_ready(self) -> None:
         """Start the server if needed and wait until it is ready (single-flight)."""
         while True:
-            if self._stop_task is not None:
+            if self._closed:
+                raise LocalServerError("router is shutting down")
+            stop = self._stop_task
+            if stop is not None:
                 # A stop is draining or terminating: let it finish, then start fresh.
-                with contextlib.suppress(Exception):
-                    await asyncio.shield(self._stop_task)
+                try:
+                    await asyncio.shield(stop)
+                except asyncio.CancelledError:
+                    if stop.cancelled():  # the stop was cancelled by close()
+                        raise LocalServerError("router is shutting down") from None
+                    raise
+                except Exception:
+                    pass
                 continue
             if self._state == "ready":
                 return
@@ -113,7 +123,7 @@ class LocalServer:
                 if task.cancelled():  # the start itself was cancelled (shutdown)
                     raise LocalServerError("local server start was cancelled") from None
                 raise
-            return
+            # Started: loop to re-check, in case a stop began meanwhile.
 
     @contextlib.asynccontextmanager
     async def lease(self) -> AsyncIterator[None]:
@@ -143,7 +153,7 @@ class LocalServer:
     async def idle_watch(self) -> None:
         """Forever: stop the server once it has been idle for idle_timeout_s."""
         while True:
-            await asyncio.sleep(min(5.0, self.idle_timeout_s / 4))
+            await asyncio.sleep(max(min(5.0, self.idle_timeout_s / 4), 0.1))
             idle = self.idle_s
             if (self._state == "ready" and self._in_flight == 0
                     and self._stop_task is None
@@ -154,7 +164,8 @@ class LocalServer:
                     log.exception("idle stop failed")
 
     async def close(self) -> None:
-        """Stop now, without draining (router shutdown)."""
+        """Stop now, without draining (router shutdown). No start is allowed after this."""
+        self._closed = True
         for task in (self._start_task, self._stop_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -208,6 +219,7 @@ class LocalServer:
             raise
         else:
             self._state = "ready"
+            self._last_error = None
             self._last_used = time.monotonic()
             self._watch_task = asyncio.create_task(self._watch(proc))
         finally:

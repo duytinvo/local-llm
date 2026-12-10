@@ -139,7 +139,31 @@ async def test_crash_then_restart(make):
     s.env.pop("FAKE_DIE_AFTER"); await s.ensure_ready(); assert s.state == "ready"
 
 
+async def test_success_clears_last_error(make):
+    s = make(FAKE_OOM="1")
+    with pytest.raises(LocalServerError): await s.ensure_ready()
+    s.env.pop("FAKE_OOM"); await s.ensure_ready()
+    assert s.state == "ready" and s.last_error is None
+
+
+async def test_ensure_ready_after_close_raises(make):
+    s = make(); await s.close()
+    with pytest.raises(LocalServerError, match="shutting down"): await s.ensure_ready()
+    assert s.state == "stopped" and s.pid is None and fake_pids(s.port) == []
+    assert not s.log_path.exists()
+
+
 # Review Focus
+async def test_arrival_while_draining_waits_then_restarts(make):
+    s = make(); await s.ensure_ready(); old = s.pid
+    async with s.lease():
+        stop = asyncio.create_task(s.request_stop()); await asyncio.sleep(0.1)
+        arrival = asyncio.create_task(s.ensure_ready()); await asyncio.sleep(0.3)
+        assert not arrival.done() and s.state == "ready" and s.pid == old   # draining
+    await stop; await arrival
+    assert s.state == "ready" and s.pid != old and fake_pids(s.port) == [s.pid]
+
+
 async def test_cancelled_waiter_does_not_cancel_start(make):
     s = make(FAKE_LOAD_DELAY="0.5")
     w1 = asyncio.create_task(s.ensure_ready()); w2 = asyncio.create_task(s.ensure_ready())
