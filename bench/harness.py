@@ -40,6 +40,18 @@ def median_metrics(runs: list[dict]) -> dict:
     return out
 
 
+def prompt_problem(wl: Workload, prompt_tokens: int | None) -> str | None:
+    """Why the server's prompt count fails wl's floor, or None. Missing or 0 fails too."""
+    floor = wl.min_prompt_tokens
+    if floor is None:
+        return None
+    if not prompt_tokens:
+        return "server reported no prompt_tokens; cannot confirm the document was not truncated"
+    if prompt_tokens < floor:
+        return f"prompt truncated: {prompt_tokens} < {floor} tokens"
+    return None
+
+
 def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
     kwargs = dict(
         model=model,
@@ -85,11 +97,13 @@ def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
     pt = usage.prompt_tokens if usage else None
     ct = usage.completion_tokens if usage else None
     m = compute_metrics(t0, times, pt, ct)
+    problem = prompt_problem(wl, pt)
     m.update(
         prompt_tokens=pt,
         completion_tokens=ct,
         server_timings=timings,
-        ok=wl.check("".join(text), tool_name, "".join(tool_args)),
+        ok=wl.check("".join(text), tool_name, "".join(tool_args)) and problem is None,
+        problem=problem,
     )
     return m
 
@@ -103,6 +117,9 @@ def run_workload(client, model: str, wl: Workload, extra_body: dict | None,
     m["ok"] = all(r["ok"] for r in results)
     m["prompt_tokens"] = results[-1]["prompt_tokens"]
     m["server_timings"] = results[-1]["server_timings"]
+    problem = next((r["problem"] for r in results if r.get("problem")), None)
+    if problem:
+        m["error"] = problem
     return m
 
 
