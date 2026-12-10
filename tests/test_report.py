@@ -97,3 +97,14 @@ def test_summary_lists_each_column_config():
     md = report.render_markdown(
         _run("mac", "strata-metal", "0.1.77", "long", {"kv": "int8"}, "2026-12-10T09:39:22", FULL))
     assert "- strata-metal 0.1.77 · long · Dec 10 09:39: kv=int8" in md
+
+
+def test_cell_passing_row_without_decode_shows_dash_not_failure():
+    # Ollama sends a tool call as one chunk: no decode span to time, but the run passed.
+    r = {"workload": "tool", "ok": True, "decode_tps": None, "ttft_s": 0.393, "prefill_tps": 476.8}
+    assert report._cell(r) == "— / 0.39 s"
+
+
+def test_cell_failed_row_is_still_marked():
+    r = {"workload": "tool", "ok": False, "decode_tps": None, "ttft_s": None}
+    assert report._cell(r) == "✗"
