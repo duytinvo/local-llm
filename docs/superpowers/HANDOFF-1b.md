@@ -53,10 +53,10 @@ Written 2026-12-09 on the Linux/3090 machine, for a fresh session on the MacBook
   `exec {fd}>`, `wait` on a process substitution), while macOS ships bash 3.2. It also
   passes CUDA-oriented flags. The Mac needs its own launcher. Write it in Python
   inside the router, rather than porting the bash script.
-- The Qwen4 llama.cpp flags (`--spec-type draft-mtp`, `-ot`, `-lm none`,
+- The Qwen4 llama.cpp flags (`--spec-type draft-mtp`, `-ot`, `--load-mode none`, `--lazy-mode off`,
   `--moe-cache-mib`, `--reasoning`) need a very recent llama.cpp. Verify them with
   `scripts/check_flags.sh`; it honours `LLAMA_SERVER=/path/to/llama-server`.
-  (llama.cpp removed `--no-mmap` in Dec 2026; `-lm none` replaces it.)
+  (llama.cpp removed `--no-mmap` in Dec 2026, #28334; `--load-mode none` (`-lm none`) replaces it, and the new `--lazy-mode` defaults to streaming >4 GiB per-layer-embedding tensors from disk, so set `--lazy-mode off` too.)
 - The field that turns thinking off per request is detected live by
   `scripts/detect_thinking.py` and stored per host in `config/client.$(hostname -s).env`
   (git-ignored pattern: commit with `git add -f`); readers fall back to `config/client.env`.
