@@ -60,7 +60,8 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
 - **Benchmark numbers come from measurements.** `config/presets*.env` and `docs/benchmarks.md` are written by the tuners. Don't hand-edit numbers.
 - **Hardware:** the 3090 is sm_86 (Ampere). Blackwell-only engines (e.g. Basalt) don't run on it.
 - **Git:**
-  - `feat/3090-baseline` is the GitHub default branch. Linux/1a work is committed to it directly; Mac work arrives as PRs from `feat/mac-router` (fully merged so far).
-  - `master` is brought up to date from `feat/3090-baseline` by PR.
+  - `master` is the GitHub default branch. Never commit to it directly.
+  - All work, Linux and Mac, goes on a feature branch (`feat/…`, `fix/…`, `docs/…`) and lands as a PR into `master`.
+  - `feat/3090-baseline` and `feat/mac-router` are merged and deleted. Don't recreate them.
   - Remote: github.com/duytinvo/local-llm (private).
 - **Workflow:** superpowers skills. Brainstorm → spec → plan → subagent-driven implementation with spec and quality reviews.
