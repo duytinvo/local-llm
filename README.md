@@ -157,15 +157,22 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   makes the profile stale and the router falls back), then re-run the bench. The setup
   skips preparing Strata while the local engine is running (two engines don't fit in
   memory) and lists it as a to-do.
-- **Strata vs llama.cpp** (`bench.run`, 2026-12-10, back to back on the M5 Max, `long`
-  preset, UD-Q4_K_XL; Strata 0.1.77 with MTP `--spec 2`, int8 KV and vision off;
-  llama.cpp-metal f7c9e791e with the tuned winner above; details in `docs/benchmarks.md`):
-
-  | engine | code / prose tok/s | tool calls tok/s | ~32K-token doc | ~100K-token doc |
-  |---|---|---|---|---|
-  | Strata | 111 / 108 | 179 | 128 tok/s, 9 s to first token | 120 tok/s, 30 s to first token |
-  | llama.cpp | 102 / 87 | 150 | 100 tok/s, 22 s to first token | 86 tok/s, 79 s to first token |
-
+- **Engine comparison:** Strata, llama.cpp and Ollama (GGUF and MLX) were benchmarked back to
+  back on the M5 Max (`long` preset, thinking off, `run=ollama-comparison`). The numbers are
+  in [`docs/benchmarks.md`](docs/benchmarks.md), under the `MacBook-Pro.local` summary.
+- **Ollama for the bench** (not a router engine). Setup notes from the comparison:
+  - **Model file:** Ollama rejects our split GGUF ("has 1 shards, expected 2"). Merge it once
+    with `llama.cpp/build/bin/llama-gguf-split --merge <first part> <out>.gguf`. Build that
+    tool with `cmake --build build --target llama-gguf-split` in `llama.cpp/`, because
+    `setup_mac.sh` only builds `llama-server`.
+  - **Context:** set `PARAMETER num_ctx 131072` in the Modelfile. Otherwise the long-document
+    tests are cut short, and the harness now fails them for it.
+  - **Thinking off:** pass `--extra-body '{"reasoning_effort":"none"}'`. `think: false` and
+    `chat_template_kwargs` don't turn it off on the OpenAI endpoint. Ollama streams
+    thinking output as `reasoning`.
+  - **Model id:** Ollama lists models with a `:latest` suffix, so use
+    `--model <name>:latest`.
+  - **MLX build:** `qwen4:35b-a3b-nvfp4`, which runs on Ollama's MLX runner.
 - **Strata helper CLI** (`.venv/bin/python -m router.strata …`; `setup_mac.sh` runs these,
   but each can be run on its own):
   - `check`: are the Strata binary and `config/strata.mac.json` present, and is the profile
