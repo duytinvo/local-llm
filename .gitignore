@@ -1,4 +1,6 @@
 models/
 llama.cpp/
+logs/
+.venv/
 *.gguf
 __pycache__/
