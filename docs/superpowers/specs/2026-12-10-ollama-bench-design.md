@@ -23,6 +23,11 @@ router engine here.
 - The 3090. Strata isn't there yet (1c).
 - Images and vision.
 - Tuning Ollama beyond what's needed to set the context window and turn thinking off.
+  - **Amended during the run:** `ollama serve` ran with `OLLAMA_FLASH_ATTENTION=1` and
+    `OLLAMA_KV_CACHE_TYPE=q8_0`. That matches llama.cpp's flash attention and q8_0 KV cache, and
+    it is Homebrew's suggested setup. Both Ollama rows ran under that same server. The
+    `ollama-gguf` config records it; the `ollama-mlx` config doesn't, and the recorded rows
+    are not hand-edited.
 
 ## Anti-goals
 

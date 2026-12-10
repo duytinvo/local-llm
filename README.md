@@ -165,7 +165,10 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
     with `llama.cpp/build/bin/llama-gguf-split --merge <first part> <out>.gguf`. Build that
     tool with `cmake --build build --target llama-gguf-split` in `llama.cpp/`, because
     `setup_mac.sh` only builds `llama-server`.
-  - **Context:** set `PARAMETER num_ctx 131072` in the Modelfile. Otherwise the long-document
+  - **Server:** the comparison ran `OLLAMA_HOST=127.0.0.1:11434 OLLAMA_FLASH_ATTENTION=1
+    OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve`, which applied to both Ollama rows. Ollama at its
+    defaults may give different numbers.
+  - **Context:** set `PARAMETER num_ctx 131072` (and `temperature 0`) in the Modelfile. Otherwise the long-document
     tests are cut short, and the harness now fails them for it.
   - **Thinking off:** pass `--extra-body '{"reasoning_effort":"none"}'`. `think: false` and
     `chat_template_kwargs` don't turn it off on the OpenAI endpoint. Ollama streams
