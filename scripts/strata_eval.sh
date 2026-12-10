@@ -23,13 +23,15 @@ say() { echo "[strata_eval] $*"; }
 cd "$ROOT"
 
 # The eval needs llama.cpp behind llm (its baseline, and the restore below starts llm as configured).
-# config/llm.env is written by llm_engine.sh; a missing file means llama.cpp.
+# config/llm.env is written by llm_engine.sh; a missing file means llama.cpp. Parsed with
+# serve_llm.sh's kv_get, so both read the same ENGINE.
+# shellcheck source=lib_llm.sh
+source "$ROOT/scripts/lib_llm.sh"
 LLM_ENV="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
 if [[ -f "$LLM_ENV" ]]; then
-  engine="$(sed -n 's/^ENGINE=//p' "$LLM_ENV" | tail -n 1)"
+  engine="$(kv_get "$LLM_ENV" ENGINE)"
   engine="${engine//\"/}"
   engine="${engine//\'/}"
-  engine="${engine//[[:space:]]/}"  # also CR from a CRLF file
   if [[ "$engine" != "llama.cpp" ]]; then
     echo "[strata_eval] llm runs ENGINE=${engine:-?} ($LLM_ENV); the eval needs llama.cpp." >&2
     echo "[strata_eval] switch to llama.cpp first: scripts/llm_engine.sh llama.cpp fast" >&2

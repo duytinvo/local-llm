@@ -696,3 +696,20 @@ def test_restores_service_on_s5_not_fit_exit(stubs):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 4
     assert log.read_text().splitlines() == ["--user stop llm", "--user start llm"]
+
+
+@linux_only
+def test_eval_guard_reads_engine_like_serve_llm(stubs):
+    """Leading whitespace: kv_get (shared with serve_llm.sh) still sees ENGINE=strata."""
+    tmp_path, bin_dir, log = stubs
+    py, calls = _eval_py(tmp_path, "exit 0")
+    llm_env = tmp_path / "llm.env"
+    llm_env.write_text("ENGINE=llama.cpp\n  ENGINE=strata\nPRESET=max\n")
+    r = subprocess.run([str(EVAL_SH)], env=_env(bin_dir, py, LLM_ENV_FILE=str(llm_env)),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "ENGINE=strata" in r.stderr
+    assert not log.exists() and not calls.exists()
+    llm_env.write_text("ENGINE=strata\n  ENGINE = llama.cpp \nPRESET=fast\n")
+    r = subprocess.run([str(EVAL_SH)], env=_env(bin_dir, py, LLM_ENV_FILE=str(llm_env)),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
