@@ -58,6 +58,16 @@ def reasoning_text(delta) -> str:
     return extra.get("reasoning_content") or extra.get("reasoning") or ""
 
 
+def completion_tokens_from(usage_ct: int | None, timings: dict | None,
+                           chunk_count: int) -> tuple[int | None, str]:
+    """Best available completion-token count and where it came from."""
+    if usage_ct is not None:
+        return usage_ct, "usage"
+    if timings and timings.get("predicted_n") is not None:
+        return timings["predicted_n"], "timings"
+    return chunk_count, "chunks"
+
+
 def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
     kwargs = dict(
         model=model,
@@ -101,12 +111,16 @@ def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
                 tool_args.append(tc.function.arguments)
 
     pt = usage.prompt_tokens if usage else None
-    ct = usage.completion_tokens if usage else None
+    if pt is None and timings:
+        pt = timings.get("prompt_n")
+    ct, token_source = completion_tokens_from(
+        usage.completion_tokens if usage else None, timings, len(times))
     m = compute_metrics(t0, times, pt, ct)
     problem = prompt_problem(wl, pt)
     m.update(
         prompt_tokens=pt,
         completion_tokens=ct,
+        token_source=token_source,
         server_timings=timings,
         ok=wl.check("".join(text), tool_name, "".join(tool_args)) and problem is None,
         problem=problem,
@@ -122,6 +136,7 @@ def run_workload(client, model: str, wl: Workload, extra_body: dict | None,
     m = median_metrics(results)
     m["ok"] = all(r["ok"] for r in results)
     m["prompt_tokens"] = results[-1]["prompt_tokens"]
+    m["token_source"] = results[-1]["token_source"]
     m["server_timings"] = results[-1]["server_timings"]
     problem = next((r["problem"] for r in results if r.get("problem")), None)
     if problem:

@@ -96,14 +96,16 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 
 Each cell: decode tok/s / time to first token; long documents also show how fast the prompt was read.
 
-| workload | llama.cpp f7c9e791e · max · Dec 10 01:10 | llama.cpp f7c9e791e · long · Dec 10 01:03 | llama.cpp f7c9e791e · fast · Dec 10 00:44 | llama.cpp f7c9e791e · long · Dec 10 00:43 |
-|---|---|---|---|---|
-| code | 123.2 / 0.28 s | 141.2 / 0.23 s | 193.2 / 0.12 s | 164.2 / 0.19 s |
-| prose | 91.7 / 0.27 s | 101.5 / 0.22 s | 143.0 / 0.12 s | 112.3 / 0.18 s |
-| tool call | 197.8 / 0.21 s | 228.8 / 0.17 s | 301.2 / 0.13 s | ✗ |
-| ~32K-token document | 127.1 / 20.6 s (1,500 tok/s read) | 143.3 / 17.5 s (1,768 tok/s read) | 182.5 / 10.7 s (2,894 tok/s read) | ✗ |
-| ~100K-token document | 120.1 / 64.9 s (1,486 tok/s read) | 132.4 / 55.2 s (1,747 tok/s read) | — | ✗ |
+| workload | strata 3f72fa282 · long · Dec 10 10:41 | strata 3f72fa282 · long · Dec 10 10:36 | llama.cpp f7c9e791e · max · Dec 10 01:10 | llama.cpp f7c9e791e · long · Dec 10 01:03 | llama.cpp f7c9e791e · fast · Dec 10 00:44 | llama.cpp f7c9e791e · long · Dec 10 00:43 |
+|---|---|---|---|---|---|---|
+| code | 254.4 / 0.14 s | 261.1 / 0.15 s | 123.2 / 0.28 s | 141.2 / 0.23 s | 193.2 / 0.12 s | 164.2 / 0.19 s |
+| prose | 203.8 / 0.19 s | 201.2 / 0.18 s | 91.7 / 0.27 s | 101.5 / 0.22 s | 143.0 / 0.12 s | 112.3 / 0.18 s |
+| tool call | 367.7 / 0.20 s | 374.5 / 0.20 s | 197.8 / 0.21 s | 228.8 / 0.17 s | 301.2 / 0.13 s | ✗ |
+| ~32K-token document | 271.7 / 7.0 s (4,396 tok/s read) | 269.9 / 7.2 s (4,276 tok/s read) | 127.1 / 20.6 s (1,500 tok/s read) | 143.3 / 17.5 s (1,768 tok/s read) | 182.5 / 10.7 s (2,894 tok/s read) | ✗ |
+| ~100K-token document | 250.6 / 23.4 s (4,126 tok/s read) | 260.0 / 24.0 s (4,024 tok/s read) | 120.1 / 64.9 s (1,486 tok/s read) | 132.4 / 55.2 s (1,747 tok/s read) | — | ✗ |
 
+- strata 3f72fa282 · long · Dec 10 10:41: ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787
+- strata 3f72fa282 · long · Dec 10 10:36: ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597
 - llama.cpp f7c9e791e · max · Dec 10 01:10: MAX_CTX=196608 MAX_KV=q8_0 MAX_MOE_CACHE_MIB=0 MAX_MTP_N=2 MAX_N_CPU_MOE=11
 - llama.cpp f7c9e791e · long · Dec 10 01:03: LONG_CTX=131072 LONG_KV=q8_0 LONG_MOE_CACHE_MIB=0 LONG_MTP_N=2 LONG_N_CPU_MOE=7
 - llama.cpp f7c9e791e · fast · Dec 10 00:44: FAST_CTX=32768 FAST_KV=q8_0 FAST_MOE_CACHE_MIB=0 FAST_MTP_N=2 FAST_N_CPU_MOE=0
@@ -162,3 +164,40 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=2 n_cpu_moe=11 | prose | 94.4 | 227.0 | 0.273 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=2 n_cpu_moe=9 | code | 138.6 | 282.6 | 0.251 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=2 n_cpu_moe=9 | prose | 100.1 | 249.7 | 0.247 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=30703 spec=3 spec_min_p=0.35 swap_growth_mib=290 vision=cpu vram_mib=19543 | code | 279.1 | 486.9 | 0.146 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=30703 spec=3 spec_min_p=0.35 swap_growth_mib=290 vision=cpu vram_mib=19543 | prose | 198.6 | 339.9 | 0.179 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=30703 spec=3 spec_min_p=0.35 swap_growth_mib=290 vision=cpu vram_mib=19543 | tool | 378.4 | 1008.1 | 0.188 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33718 spec=2 spec_min_p=0.35 swap_growth_mib=28 vision=cpu vram_mib=22790 | code | 238.8 | 508.5 | 0.142 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33718 spec=2 spec_min_p=0.35 swap_growth_mib=28 vision=cpu vram_mib=22790 | prose | 202.9 | 329.2 | 0.19 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33718 spec=2 spec_min_p=0.35 swap_growth_mib=28 vision=cpu vram_mib=22790 | tool | 333.2 | 900.1 | 0.21 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33720 spec=4 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22826 | code | 282.2 | 507.1 | 0.144 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33720 spec=4 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22826 | prose | 180.3 | 336.2 | 0.184 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33720 spec=4 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22826 | tool | 438.7 | 917.2 | 0.205 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33724 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22856 | code | 266.5 | 506.5 | 0.144 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33724 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22856 | prose | 204.9 | 341.1 | 0.185 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33724 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22856 | tool | 377.7 | 940.6 | 0.202 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33758 spec=3 spec_min_p=0.25 swap_growth_mib=22 vision=cpu vram_mib=22858 | code | 269.8 | 461.3 | 0.156 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33758 spec=3 spec_min_p=0.25 swap_growth_mib=22 vision=cpu vram_mib=22858 | prose | 196.6 | 335.4 | 0.184 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33758 spec=3 spec_min_p=0.25 swap_growth_mib=22 vision=cpu vram_mib=22858 | tool | 335.3 | 929.2 | 0.2 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33759 spec=2 spec_min_p=0.25 swap_growth_mib=0 vision=cpu vram_mib=22792 | code | 241.6 | 445.7 | 0.159 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33759 spec=2 spec_min_p=0.25 swap_growth_mib=0 vision=cpu vram_mib=22792 | prose | 193.8 | 335.3 | 0.188 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33759 spec=2 spec_min_p=0.25 swap_growth_mib=0 vision=cpu vram_mib=22792 | tool | 341.4 | 887.3 | 0.211 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33764 spec=4 spec_min_p=0.25 swap_growth_mib=0 vision=cpu vram_mib=22826 | code | 281.1 | 503.1 | 0.143 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33764 spec=4 spec_min_p=0.25 swap_growth_mib=0 vision=cpu vram_mib=22826 | prose | 178.0 | 342.3 | 0.184 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33764 spec=4 spec_min_p=0.25 swap_growth_mib=0 vision=cpu vram_mib=22826 | tool | 405.3 | 926.2 | 0.204 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33888 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22858 | code | 267.0 | 456.8 | 0.157 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33888 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22858 | prose | 202.9 | 331.7 | 0.187 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=33888 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=22858 | tool | 397.8 | 986.9 | 0.192 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 quant=UD-IQ4_XS rss_mib=33896 spec=4 spec_min_p=0.35 swap_growth_mib=180 vision=cpu vram_mib=22449 | code | 316.2 | 461.0 | 0.156 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 quant=UD-IQ4_XS rss_mib=33896 spec=4 spec_min_p=0.35 swap_growth_mib=180 vision=cpu vram_mib=22449 | prose | 205.4 | 366.3 | 0.169 | ✓ |
+| strata 3f72fa282 | fast | ctx=32768 kv=int8 quant=UD-IQ4_XS rss_mib=33896 spec=4 spec_min_p=0.35 swap_growth_mib=180 vision=cpu vram_mib=22449 | tool | 490.3 | 949.7 | 0.198 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787 | code | 254.4 | 491.9 | 0.142 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787 | long100k | 250.6 | 4125.7 | 23.377 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787 | long32k | 271.7 | 4395.5 | 7.031 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787 | prose | 203.8 | 321.4 | 0.19 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787 | tool | 367.7 | 970.3 | 0.195 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | code | 261.1 | 487.1 | 0.148 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | long100k | 260.0 | 4023.7 | 23.969 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | long32k | 269.9 | 4275.7 | 7.228 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | prose | 201.2 | 335.8 | 0.182 | ✓ |
+| strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | tool | 374.5 | 950.3 | 0.199 | ✓ |

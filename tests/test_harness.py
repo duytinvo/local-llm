@@ -245,3 +245,84 @@ def test_run_cli_passes_model(monkeypatch):
     monkeypatch.setattr("common.read_key", lambda path: "k")
     run.main(["--engine", "e", "--preset", "long", "--model", "qwen4-gguf", "--extra-body", "{}"])
     assert seen["model"] == "qwen4-gguf"
+
+
+from bench.harness import completion_tokens_from
+
+
+def test_prefers_usage():
+    assert completion_tokens_from(200, {"predicted_n": 190}, 150) == (200, "usage")
+
+
+def test_counts_from_timings_when_no_usage():
+    assert completion_tokens_from(None, {"predicted_n": 190}, 150) == (190, "timings")
+
+
+def test_counts_chunks_as_last_resort():
+    assert completion_tokens_from(None, None, 150) == (150, "chunks")
+
+
+def _run_once_against_fake(usage: bool) -> dict:
+    import asyncio
+    import threading
+
+    from aiohttp import web
+    from fake_openai_server import make_fake_app
+    from openai import OpenAI
+
+    loop = asyncio.new_event_loop()
+    started = threading.Event()
+    box: dict = {}
+
+    async def serve():
+        runner = web.AppRunner(make_fake_app(chunks=6, delay=0.01, usage=usage))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        box["port"] = site._server.sockets[0].getsockname()[1]
+        box["runner"] = runner
+        started.set()
+
+    def thread_main():
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(serve())
+        loop.run_forever()
+
+    t = threading.Thread(target=thread_main, daemon=True)
+    t.start()
+    assert started.wait(10)
+    try:
+        client = OpenAI(base_url=f"http://127.0.0.1:{box['port']}/v1", api_key="x")
+        return harness.run_once(client, "fake-model", WORKLOADS["prose"], None)
+    finally:
+        asyncio.run_coroutine_threadsafe(box["runner"].cleanup(), loop).result(10)
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(10)
+
+
+def test_run_once_falls_back_to_chunk_count_without_usage():
+    r = _run_once_against_fake(usage=False)
+    assert r["token_source"] == "chunks"
+    assert r["completion_tokens"] == 6
+    assert r["decode_tps"] is not None
+
+
+def test_run_once_uses_usage_when_present():
+    r = _run_once_against_fake(usage=True)
+    assert r["token_source"] == "usage"
+    assert r["completion_tokens"] == 6 and r["prompt_tokens"] == 7
+
+
+# --- merge of #11 and #13: prompt count fallback feeds the truncation check -------------
+
+def test_long_run_without_usage_uses_timings_prompt_n():
+    # llama.cpp-style timings with no usage chunk: #11's fallback supplies the prompt count.
+    full = _chunk({"content": "x"}).model_copy(update={"timings": {"prompt_n": 30_902, "predicted_n": 1}})
+    r = harness.run_once(FakeClient([full]), "m", WORKLOADS["long32k"], None)
+    assert r["prompt_tokens"] == 30_902 and r["ok"] is True and r["problem"] is None
+
+
+def test_long_run_with_truncated_timings_prompt_n_fails():
+    short = _chunk({"content": "x"}).model_copy(update={"timings": {"prompt_n": 4096, "predicted_n": 1}})
+    r = harness.run_once(FakeClient([short]), "m", WORKLOADS["long32k"], None)
+    assert r["ok"] is False and r["problem"] == "prompt truncated: 4096 < 28000 tokens"
