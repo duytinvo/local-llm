@@ -17,3 +17,12 @@ def test_plist(tmp_path):
 def test_plist_path_uses_home_at_call_time(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert router_service.plist_path() == tmp_path / "Library/LaunchAgents/com.local-llm.router.plist"
+
+
+def test_script_runs_outside_pytest_path(tmp_path):
+    import os, subprocess, sys
+    from common import ROOT
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/router_service.py"), "--help"],
+                       cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

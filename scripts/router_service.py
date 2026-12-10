@@ -12,19 +12,15 @@ import time
 import urllib.request
 from pathlib import Path
 
-from common import ROOT
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import ROOT  # noqa: E402
+from router.config import load_config  # noqa: E402
 
 LABEL = "com.local-llm.router"
 
 
 def plist_path() -> Path:
     return Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
-
-
-def __getattr__(name: str):  # PLIST evaluated at access time so tests can patch HOME
-    if name == "PLIST":
-        return plist_path()
-    raise AttributeError(name)
 
 
 def plist_bytes(root: Path, python: Path, log_dir: Path) -> bytes:
@@ -49,7 +45,6 @@ def _domain() -> str:
 
 
 def _config():
-    from router.config import load_config
     return load_config()
 
 
