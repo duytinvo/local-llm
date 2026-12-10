@@ -316,3 +316,40 @@ def test_fetch_mmproj_bad_existing_file_names_path(tmp_path, monkeypatch, capsys
     _no_download(monkeypatch)
     assert strata._main(["fetch-mmproj", str(d)]) == 1
     assert f"rm '{d / 'mmproj-BF16.gguf'}'" in capsys.readouterr().err
+
+
+def test_profile_problem_unreadable_or_unversioned_profile(tmp_path, fake_install):
+    prof = tmp_path / "strata.mac.json"
+    plain = tmp_path / "plainbin" / "strata"  # outside terminal/<v>/bin: version unknown
+    plain.parent.mkdir()
+    plain.write_text("#!/bin/sh\n")
+    for binp in (plain, fake_install / "bin/strata"):
+        cfg = SimpleNamespace(strata_bin=binp, strata_profile=prof)
+        prof.write_text("{not json")
+        assert profile_problem(cfg) == f"Strata profile is unreadable: {prof}"
+        prof.write_text("[1, 2]")
+        assert profile_problem(cfg) == f"Strata profile is unreadable: {prof}"
+        prof.write_text(json.dumps({"args": ["--max-context", "1"]}))
+        assert profile_problem(cfg) == (
+            f"Strata profile has no strata_version: {prof} (run scripts/setup_mac.sh)")
+    # Unknown installed version: only the comparison is skipped.
+    prof.write_text(json.dumps({"strata_version": "0.1.70", "args": []}))
+    assert profile_problem(SimpleNamespace(strata_bin=plain, strata_profile=prof)) is None
+
+
+def test_write_run_profile_without_max_context_is_error(tmp_path):
+    prof, dest = tmp_path / "p.json", tmp_path / "run.json"
+    prof.write_text(json.dumps({"strata_version": "v", "args": ["--foo", "1"]}))
+    with pytest.raises(ProfileError, match="--max-context"):
+        strata.write_run_profile(prof, 4096, dest)
+    assert not dest.exists()
+
+
+def test_write_run_profile_drops_key_fields(tmp_path):
+    prof, dest = tmp_path / "p.json", tmp_path / "run.json"
+    prof.write_text(json.dumps({"strata_version": "v", "api_key": SECRET, "API_KEY_FILE": "x",
+                                "args": ["--max-context", "1"]}))
+    strata.write_run_profile(prof, 4096, dest)
+    run = json.loads(dest.read_text())
+    assert SECRET not in dest.read_text()
+    assert run == {"strata_version": "v", "args": ["--max-context", "4096"]}

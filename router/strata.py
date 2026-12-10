@@ -124,28 +124,43 @@ def profile_problem(cfg: RouterConfig) -> str | None:
         return f"strata not found: {cfg.strata_bin}"
     if not Path(cfg.strata_profile).is_file():
         return f"Strata profile not found: {cfg.strata_profile} (run scripts/setup_mac.sh)"
-    prof = _load(cfg.strata_profile)
+    try:
+        prof = json.loads(Path(cfg.strata_profile).read_text())
+    except (OSError, ValueError):
+        prof = None
+    if not isinstance(prof, dict):
+        return f"Strata profile is unreadable: {cfg.strata_profile}"
+    if not prof.get("strata_version"):
+        return (f"Strata profile has no strata_version: {cfg.strata_profile} "
+                "(run scripts/setup_mac.sh)")
     have = installed_version(cfg.strata_bin)
-    if have is not None and prof.get("strata_version") != have:
-        return (f"Strata profile is for {prof.get('strata_version')}, "
+    if have is not None and prof["strata_version"] != have:  # unknown install: no comparison
+        return (f"Strata profile is for {prof['strata_version']}, "
                 f"installed is {have} (run scripts/setup_mac.sh)")
     missing = _missing_path(prof)
     return f"Strata profile path does not exist: {missing}" if missing else None
 
 
 def write_run_profile(profile: Path, ctx: int, dest: Path) -> Path:
-    """Copy the profile to dest (0600) with every --max-context value in its lists set to ctx."""
+    """Copy the profile to dest (0600) with every --max-context value in its lists set to ctx
+    and no key-like field. ProfileError if no list holds --max-context."""
     try:
         cfg = json.loads(Path(profile).read_text())
     except (OSError, ValueError) as e:
         raise ProfileError(f"cannot read Strata profile {profile}: {e}") from None
     if not isinstance(cfg, dict):
         raise ProfileError(f"Strata profile {profile} is not a JSON object")
+    cfg = {k: v for k, v in cfg.items() if "key" not in k.lower()}  # defence in depth
+    replaced = 0
     for v in cfg.values():
         if isinstance(v, list):
             for i in range(len(v) - 1):
                 if v[i] == "--max-context":
                     v[i + 1] = str(ctx)
+                    replaced += 1
+    if not replaced:
+        raise ProfileError(f"Strata profile {profile} has no --max-context to set "
+                           "(run scripts/setup_mac.sh)")
     _write_private(dest, json.dumps(cfg, indent=2) + "\n")
     return Path(dest)
 

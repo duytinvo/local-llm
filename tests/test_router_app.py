@@ -539,7 +539,8 @@ async def test_status_has_engine_block(router, aiohttp_client):
 
 def test_local_problem_reports_strata_then_falls_back(tmp_path):
     cfg = RouterConfig(**{**_files_cfg(tmp_path).__dict__,
-                          "strata_bin": tmp_path / "strata", "strata_profile": tmp_path / "p.json"})
+                          "strata_bin": tmp_path / "strata", "strata_profile": tmp_path / "p.json",
+                          "presets_file": _presets_file(tmp_path, _preset(tmp_path))})
     (tmp_path / "strata").write_text("x")
     assert local_problem(cfg) == (f"Strata profile not found: {tmp_path / 'p.json'} "
                                   "(run scripts/setup_mac.sh) (falls back to llama.cpp)")
@@ -596,3 +597,52 @@ def test_main_wires_flapping_protection(tmp_path, monkeypatch):
     h.state = "down"; assert still_wanted() is False
     assert len(h._down_listeners) == 2  # and the app's abort of in-flight remote requests
     assert app is not None
+
+
+@pytest.mark.parametrize("profile", ["{not json", json.dumps({"strata_version": "v1",
+                                                              "args": ["--foo", "1"]})])
+async def test_broken_strata_profile_falls_back_through_real_engines(tmp_path, profile):
+    """The real make_engines strata cmd and a real LocalServer: a Strata binary outside
+    the terminal/<v>/bin layout and a broken profile must end on llama.cpp, not a 503."""
+    import os
+    import sys
+
+    from router.local_server import LocalServer
+    from test_router_local import FAKE, _alive, free_port
+
+    preset = _preset(tmp_path)
+    sbin, prof = tmp_path / "strata", tmp_path / "strata.json"
+    sbin.write_text("#!/bin/sh\nexit 1\n")
+    prof.write_text(profile)
+    files_cfg = _files_cfg(tmp_path)
+    ls = files_cfg.llama_server  # runs the fake llama-server with the real argv
+    ls.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+    os.chmod(ls, 0o755)
+    port = free_port()
+    cfg = RouterConfig(**{**files_cfg.__dict__, "strata_bin": sbin,
+                          "strata_profile": prof, "local_port": port,
+                          "presets_file": _presets_file(tmp_path, preset),
+                          "local_preset": "long"})
+    engine, fallback = make_engines(cfg)
+    s = LocalServer(port=port, idle_timeout_s=60, log_path=tmp_path / "logs" / "local.log",
+                    pid_path=tmp_path / "local.pid", stop_grace_s=1,
+                    engine=engine, fallback=fallback)
+    try:
+        assert await s.ensure_ready() is True
+        st = s.engine_status
+        assert st["configured"] == "strata" and st["in_use"] == "llama.cpp"
+        assert st["fallback_reason"].startswith("strata: ")
+        assert "Strata profile" in st["fallback_reason"]
+        pid = s.pid
+    finally:
+        await s.close()
+    assert not _alive(pid)
+
+
+def test_local_problem_reports_strata_and_llama_problems(tmp_path):
+    cfg = RouterConfig(**{**_files_cfg(tmp_path, llama=False).__dict__,
+                          "strata_bin": tmp_path / "nope",
+                          "presets_file": _presets_file(tmp_path, _preset(tmp_path))})
+    assert local_problem(cfg) == (
+        f"strata not found: {tmp_path / 'nope'} (falls back to llama.cpp); "
+        f"llama.cpp: llama-server not found: {tmp_path / 'llama-server'}")

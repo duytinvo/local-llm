@@ -260,6 +260,12 @@ class LocalServer:
                 with contextlib.suppress(BaseException):
                     await task
         await self._stop(drain=False)
+        # A watcher whose engine exited may still be waiting for its group to go.
+        watch, self._watch_task = self._watch_task, None
+        if watch is not None and not watch.done():
+            watch.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch
 
     # ---- internals ------------------------------------------------------------
 

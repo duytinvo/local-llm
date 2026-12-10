@@ -37,7 +37,11 @@ def make_engines(cfg: RouterConfig) -> tuple[Engine, Engine | None]:
             raise EngineError(problem)
         ctx = load_preset(cfg.presets_file, cfg.local_preset).ctx
         cfg.log_dir.mkdir(parents=True, exist_ok=True)
-        run = strata.write_run_profile(cfg.strata_profile, ctx, cfg.log_dir / "strata-run.json")
+        try:
+            run = strata.write_run_profile(cfg.strata_profile, ctx,
+                                           cfg.log_dir / "strata-run.json")
+        except strata.ProfileError as e:  # a broken profile is Strata's failure: it counts
+            raise EngineError(str(e)) from e
         return strata.build_cmd(cfg.strata_bin, run, cfg.local_port)
 
     llama = Engine("llama.cpp", llama_cmd, ready_timeout_s=cfg.local_ready_timeout_s)

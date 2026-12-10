@@ -637,3 +637,19 @@ async def test_no_fallback_configured_raises_as_before(make_strata):
     with pytest.raises(EngineError, match="exited during load"): await s.ensure_ready()
     assert s.engine_status == {"configured": "strata", "in_use": "strata",
                                "fallback_reason": None}
+
+
+async def test_close_cancels_watch_still_waiting_for_the_group(make_strata, monkeypatch):
+    s = make_strata(FAKE_STRATA_MODE="die_after", FAKE_STRATA_DIE_S="0.2")
+    await s.ensure_ready()
+    pgid, watch = s.pid, s._watch_task
+    real_alive = local_server._group_alive
+    monkeypatch.setattr(local_server, "_group_alive",
+                        lambda g: True if g == pgid else real_alive(g))  # slow teardown
+    for _ in range(100):
+        if s.state == "stopped":
+            break
+        await asyncio.sleep(0.05)
+    assert s.state == "stopped" and not watch.done()  # in its post-exit group wait
+    await s.close()
+    assert watch.cancelled()

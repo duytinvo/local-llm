@@ -49,3 +49,13 @@ def test_setup_prepares_strata():
     assert "router.strata scrub-keys" in t and "--no-api-key" in t and "--vision gpu" in t
     assert "--api-key " not in t  # never a key on a command line
     assert "releases/latest/download/install.sh" in t
+
+
+def test_setup_skips_strata_prep_while_the_local_engine_runs():
+    t = SETUP.read_text()
+    guard = t.index("load_config().local_port")
+    assert guard < t.index('"$STRATA" launch --model')  # checked before preparing
+    assert 'curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$LOCAL_PORT/' in t
+    assert "logs/local-server.pid" in t and 'kill -0 "$' in t
+    assert ("stop the router's local engine first (e.g. stop the router service), "
+            "then re-run scripts/setup_mac.sh") in t
