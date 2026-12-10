@@ -117,7 +117,7 @@ against S2 (Strata at 128K); S5 vs llama.cpp `max` is reported alongside.
 - `systemd/llm.service`: `ExecStart=@ROOT@/scripts/serve_llm.sh`; keep `Restart=always`,
   `RestartPreventExitStatus=2`; raise `TimeoutStartSec`/`TimeoutStopSec` enough for Strata's load
   and clean stop (builder measures). `install_service.sh` reinstalls it.
-- `scripts/llm_engine.sh <strata|llama.cpp> [preset]`: validates, rewrites `config/llm.env`, restarts
+- `scripts/llm_engine.sh <strata|llama.cpp> [preset]`: validates, writes the git-ignored `config/llm.local.env` (see the design change below), restarts
   `llm`, waits for a usable server (Strata: `/health` 200 **and** `"loaded": true`; llama.cpp:
   `/health` 200), prints the result. With no args, prints the current engine/preset and health.
 

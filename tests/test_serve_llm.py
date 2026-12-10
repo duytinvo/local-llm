@@ -101,7 +101,7 @@ def test_unit_file_values():
 
 
 def _committed(path):
-    """A file as committed at HEAD (not the working copy: llm_engine.sh rewrites config/llm.env)."""
+    """A file as committed at HEAD (not the working copy, which the operator may change)."""
     try:
         r = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"],
                            capture_output=True, text=True)
