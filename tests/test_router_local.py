@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import http.server
 import socket
 import subprocess
@@ -10,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import common
-from router import strata
+from router import local_server, strata
 from router.engines import Engine, EngineError
 from router.local_server import LocalServer, LocalServerError
 
@@ -499,18 +500,57 @@ async def test_fallback_serves_concurrent_waiters_once(make_pair):     # Review 
     assert s.engine_status["in_use"] == "llama.cpp"
 
 
-async def test_exit_after_ready_switches_for_next_start(make_pair):
-    s = make_pair(FAKE_STRATA_MODE="die_after", FAKE_STRATA_DIE_S="0.5")
+async def test_exit_after_ready_switches_for_next_start(make_pair, tmp_path, monkeypatch):
+    pidf = tmp_path / "child.pid"
+    s = make_pair(FAKE_STRATA_MODE="die_after", FAKE_STRATA_DIE_S="0.5",
+                  FAKE_STRATA_STUBBORN_CHILD="1", FAKE_STRATA_CHILD_PID_FILE=str(pidf))
     await s.ensure_ready()
     assert s.engine_status["in_use"] == "strata"
+    strata_pgid, child = s.pid, int(pidf.read_text())
+
+    # Slow teardown: the dead Strata's group stays for 0.5 s after it is first asked about
+    # (as a worker freeing large Metal buffers would).
+    real_alive, gone_at = local_server._group_alive, []
+    def slow_alive(pgid: int) -> bool:
+        if pgid == strata_pgid:
+            gone_at or gone_at.append(time.monotonic() + 0.5)
+            if time.monotonic() < gone_at[0]:
+                return True
+        return real_alive(pgid)
+    monkeypatch.setattr(local_server, "_group_alive", slow_alive)
+    seen_at_spawn = []
+    llama_cmd = s._fallback.cmd
+    def fallback_cmd() -> list[str]:
+        seen_at_spawn.append((slow_alive(strata_pgid), _alive(child)))
+        return llama_cmd()
+    s._fallback = dataclasses.replace(s._fallback, cmd=fallback_cmd)
+
     await until(lambda: s.state == "stopped")
     st = s.engine_status
     assert st["in_use"] == "llama.cpp"
     assert st["fallback_reason"].startswith("strata: exited unexpectedly (exit code 1)\n")
     assert "fake strata: crashing" in st["fallback_reason"]
     assert strata_pids(s.port) == []
-    await s.ensure_ready()
+    await s.ensure_ready()  # at once: the old group is still tearing down
+    assert seen_at_spawn == [(False, False)]  # llama.cpp spawned only once it was gone
     assert s.engine_status["in_use"] == "llama.cpp" and fake_pids(s.port) == [s.pid]
+
+
+async def test_old_group_that_will_not_die_blocks_the_fallback(make_pair, monkeypatch):
+    s = make_pair(FAKE_STRATA_MODE="crash")
+    with monkeypatch.context() as m:
+        m.setattr(local_server, "_group_alive", lambda pgid: True)  # survives SIGKILL
+        m.setattr(local_server, "GROUP_KILL_WAIT_S", 0.2)
+        with pytest.raises(LocalServerError, match="still running after SIGKILL") as ei:
+            await s.ensure_ready()
+        assert type(ei.value) is LocalServerError and fake_pids(s.port) == []
+        assert "engine failed to load" in str(ei.value)  # the Strata cause is kept
+        assert s.engine_status["in_use"] == "llama.cpp"
+        with pytest.raises(LocalServerError, match="not starting llama.cpp"):
+            await s.ensure_ready()  # still refused while the group is there
+        assert fake_pids(s.port) == []
+    await s.ensure_ready()  # gone: llama.cpp starts
+    assert fake_pids(s.port) == [s.pid]
 
 
 async def test_requested_stop_does_not_switch(make_pair):

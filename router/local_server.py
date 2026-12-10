@@ -26,6 +26,7 @@ State = Literal["stopped", "starting", "ready", "stopping"]
 LOG_TAIL_LINES = 20
 HEALTH_POLL_S = 0.5
 GROUP_POLL_S = 0.05
+GROUP_KILL_WAIT_S = 5.0  # after SIGKILL, how long a process group may take to go
 # A Strata command line; the run-profile path identifies our own server.
 _STRATA_PROFILE_RE = re.compile(r" serve --profile (.+?) --host ")
 
@@ -96,6 +97,9 @@ class LocalServer:
         self._draining = False
         self._watch_task: asyncio.Task | None = None
         self._closed = False
+        # The group of an engine that exited or was stopped but may not be gone yet:
+        # the next start waits for it, so two engines are never loaded at once.
+        self._old_pgid: int | None = None
 
     # ---- status -------------------------------------------------------------
 
@@ -292,6 +296,7 @@ class LocalServer:
         self._state = "starting"
         proc: asyncio.subprocess.Process | None = None
         try:
+            await self._wait_old_group(engine)
             try:
                 cmd = engine.cmd()
                 env = engine.env()
@@ -363,6 +368,7 @@ class LocalServer:
         rc = await proc.wait()
         if self._proc is proc and self._state == "ready":
             _killpg(proc.pid, signal.SIGKILL)  # what it left behind in its group
+            self._old_pgid = proc.pid  # a start meanwhile waits until it is gone
             self._proc = None
             self._state = "stopped"
             self.pid_path.unlink(missing_ok=True)
@@ -372,6 +378,9 @@ class LocalServer:
             log.warning("%s", self._last_error)
             if not self._closed:  # the next start uses the fallback
                 self._switch_to_fallback(f"exited unexpectedly (exit code {rc})\n{tail}")
+            # Forget the group once gone, so a reused pgid is never mistaken for it.
+            if await _wait_group_gone(proc.pid, GROUP_KILL_WAIT_S) and self._old_pgid == proc.pid:
+                self._old_pgid = None
 
     async def _drain(self) -> None:
         while self._in_flight > 0:
@@ -415,7 +424,20 @@ class LocalServer:
         except asyncio.TimeoutError:
             _killpg(pgid, signal.SIGKILL)
             await proc.wait()
-        await _end_group(pgid, max(deadline - loop.time(), 0.0))
+        if not await _end_group(pgid, max(deadline - loop.time(), 0.0)):
+            self._old_pgid = pgid  # the next start must not overlap it
+
+    async def _wait_old_group(self, engine: Engine) -> None:
+        """Before spawning: the previous engine's (already SIGKILLed) process group must
+        be gone. If it is not, refuse: a plain LocalServerError, not the new engine's fault."""
+        pgid = self._old_pgid
+        if pgid is None:
+            return
+        if not await _wait_group_gone(pgid, GROUP_KILL_WAIT_S):
+            raise LocalServerError(
+                f"previous local server (process group {pgid}) is still running after "
+                f"SIGKILL; not starting {engine.name}")
+        self._old_pgid = None
 
     async def reap_orphan(self) -> None:
         """Stop our own local server left behind by a previous router (pidfile).
@@ -490,13 +512,16 @@ async def _wait_group_gone(pgid: int, timeout: float) -> bool:
     return True
 
 
-async def _end_group(pgid: int, grace: float) -> None:
-    """Wait up to grace for the (already signalled) group to go; then SIGKILL it, 5 s more."""
+async def _end_group(pgid: int, grace: float) -> bool:
+    """Wait up to grace for the (already signalled) group to go; then SIGKILL it and wait
+    GROUP_KILL_WAIT_S more. True if the group is gone."""
     if await _wait_group_gone(pgid, grace):
-        return
+        return True
     _killpg(pgid, signal.SIGKILL)
-    if not await _wait_group_gone(pgid, 5.0):
-        log.error("process group %d still alive after SIGKILL", pgid)
+    if await _wait_group_gone(pgid, GROUP_KILL_WAIT_S):
+        return True
+    log.error("process group %d still alive after SIGKILL", pgid)
+    return False
 
 
 def _getpgid(pid: int) -> int | None:
