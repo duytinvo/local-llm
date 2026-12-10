@@ -1,6 +1,6 @@
 # Strata as the 3090's `llm` service — design
 
-Date: 2026-12-10. Branch: `feat/strata-service`. Status: draft, awaiting user approval (builder check done).
+Date: 2026-12-10. Branch: `feat/strata-service`. Status: approved by the user 2026-12-10.
 Follows sub-project 1c (`docs/strata-eval.md`, PR #11), which recommended adopting Strata with conditions.
 
 ## Intent
