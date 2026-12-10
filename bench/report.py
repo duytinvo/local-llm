@@ -99,6 +99,36 @@ def _summary(records: list[dict]) -> list[str]:
     return lines
 
 
+def _request_cell(q: dict) -> str:
+    if not q.get("ok"):
+        return f"{q.get('workload')} ✗"
+    return f"{q.get('workload')} {_fmt(q.get('ttft_s'))} / {_fmt(q.get('total_s'))} s"
+
+
+def _scenarios(records: list[dict]) -> list[str]:
+    """Parallel scenario rows (bench.concurrency): wall time and per-request TTFT / total."""
+    if not records:
+        return []
+    lines = [
+        "### Parallel scenarios",
+        "",
+        "two_agents: two `code` requests start together. chat_behind_doc: a `long100k` "
+        "request starts, a short `prose` request follows. Per request: TTFT / total time.",
+        "",
+        "| engine | preset | config | scenario | wall s | requests | ok |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in records:
+        reqs = "; ".join(_request_cell(q) for q in r.get("requests") or [])
+        lines.append(
+            f"| {r['engine']} {r['engine_version']} | {r['preset']} | "
+            f"{_config_str(r['config'])} | {r['scenario']} | {_fmt(r.get('wall_s'))} | "
+            f"{reqs or '—'} | {'✓' if r.get('ok') else '✗'} |"
+        )
+    lines.append("")
+    return lines
+
+
 def render_markdown(records: list[dict]) -> str:
     lines = [
         "# Benchmarks",
@@ -112,7 +142,9 @@ def render_markdown(records: list[dict]) -> str:
     ]
     latest = latest_records(records)
     for machine in sorted({r["machine"] for r in latest}):
-        mine = sorted((r for r in latest if r["machine"] == machine), key=_key)
+        here = sorted((r for r in latest if r["machine"] == machine), key=_key)
+        mine = [r for r in here if "scenario" not in r]
+        scenarios = [r for r in here if "scenario" in r]
         lines += [f"## {machine}", ""]
         lines += _summary(mine)
         lines += [
@@ -129,6 +161,7 @@ def render_markdown(records: list[dict]) -> str:
                 f"{'✓' if r.get('ok') else '✗'} |"
             )
         lines.append("")
+        lines += _scenarios(scenarios)
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
