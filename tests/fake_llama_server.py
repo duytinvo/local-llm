@@ -2,7 +2,8 @@
 """Minimal llama-server stand-in for serve.sh tests (no GPU).
 
 Env: FAKE_LOAD_DELAY (seconds before /health answers, default 0.3),
-     FAKE_OOM=1 (print a CUDA OOM error and exit 1 without serving).
+     FAKE_OOM=1 (print a CUDA OOM error and exit 1 without serving),
+     FAKE_DIE_AFTER (seconds after serving starts to crash with exit 1).
 First SIGTERM/SIGINT -> clean shutdown (exit 0); second -> exit 1.
 """
 import http.server
@@ -54,6 +55,15 @@ def main():
 
     httpd = http.server.HTTPServer(("127.0.0.1", port), Handler)
     print(f"fake llama-server: listening on 127.0.0.1:{port}", flush=True)
+    die_after = os.environ.get("FAKE_DIE_AFTER")
+    if die_after:
+        def die():
+            print("fake llama-server: crashing", flush=True)
+            os._exit(1)
+
+        timer = threading.Timer(float(die_after), die)
+        timer.daemon = True
+        timer.start()
     httpd.serve_forever()
 
 
