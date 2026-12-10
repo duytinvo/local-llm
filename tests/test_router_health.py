@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from aiohttp import web
 
-from router.health import RemoteHealth, next_state
+from router.health import RemoteHealth, next_state, probe_ok
 
 
 @pytest.mark.parametrize("state,ok,fails,exp", [
@@ -164,6 +164,24 @@ async def test_default_probe_against_server(aiohttp_server):
         await h.close()
 
 
+async def test_default_probe_reads_loaded_field(aiohttp_server):
+    body = [{"loaded": False}]
+
+    async def health(request):
+        return web.json_response(body[0])
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    server = await aiohttp_server(app)
+    h = RemoteHealth(str(server.make_url("")).rstrip("/"), 5.0, 2, timeout_s=2.0)
+    try:
+        assert await h._default_probe() is False
+        body[0] = {"status": "ok"}
+        assert await h._default_probe() is True
+    finally:
+        await h.close()
+
+
 async def test_default_probe_connection_refused_is_failure():
     h = RemoteHealth("http://127.0.0.1:1", 5.0, 1, timeout_s=1.0)
     try:
@@ -218,3 +236,20 @@ async def test_state_transitions_logged(caplog):
     assert any("unknown -> up" in m for m in msgs)
     assert any("up -> down" in m and "stale" in m for m in msgs)
     assert sum("->" in m for m in msgs) == 2
+
+
+def test_probe_loaded_false_is_down():
+    assert probe_ok(200, b'{"loaded": false}') is False
+
+
+def test_probe_loaded_true_is_up():
+    assert probe_ok(200, b'{"status":"ok","loaded":true}') is True
+
+
+def test_probe_200_without_loaded_is_up():
+    assert probe_ok(200, b'{"status":"ok"}') is True
+    assert probe_ok(200, b'OK') is True
+
+
+def test_probe_non_200_is_down():
+    assert probe_ok(503, b'{"loaded": true}') is False

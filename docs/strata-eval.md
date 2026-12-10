@@ -213,6 +213,8 @@ sweep's ranking between spec 3 and spec 4 as close.
 
 ## Recommendation: adopt, with conditions
 
+Switched on 2026-12-10: the `llm` service now runs Strata (preset `max`, 192K); see `docs/superpowers/specs/2026-12-10-strata-service-design.md`.
+
 Per criterion, at matched quant (UD-IQ4_XS):
 
 1. **Decode at 32K:** 1.38× (code) and 1.42× (prose), far above the 1.10× bar, and above it even at the low end of
@@ -251,7 +253,8 @@ recommendation is UD-IQ4_XS.
 
 ## Files
 
-- Generated: `bench/results/strata-summary.md`, `bench/results/results.jsonl` (rows with engine `strata`),
+- Generated: `bench/results/strata-summary.md` (S1-S4), `bench/results/strata-192k-summary.md`
+  (S5, the service presets), `bench/results/results.jsonl` (rows with engine `strata`),
   `bench/results/quality/`, `docs/benchmarks.md`.
 - Scripts: `scripts/setup_strata.sh`, `scripts/serve_strata.sh`, `scripts/strata_eval.sh`, `scripts/strata_eval.py`,
   `scripts/strata_pack_check.py`, `bench/quality.py`, `config/strata.env`.

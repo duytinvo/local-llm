@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Strata evaluation (sub-project 1c): the one command. Linux/bash 5.
-# Usage: strata_eval.sh [--rebaseline] [--only S1,S2,...] [--skip-sweep]
+# Usage: strata_eval.sh [--rebaseline] [--only S1,S2,...] [--skip-sweep]   (S5, 192K: --only S5 --skip-sweep)
 #   1. With llm.service still up: llama.cpp quality baseline on 8080 (strata_eval.py --phase baseline).
 #   2. Stops llm.service under a restore trap (EXIT, INT, TERM): whatever happens, Strata is stopped
 #      and llm.service is started again, and we wait for its /health.
-#   3. strata_eval.py --phase strata: sweep, runs S1-S4 on 127.0.0.1:8081, summary.
-# Env: STRATA_EVAL_PY (command for strata_eval.py; tests), STRATA_RESTORE_TIMEOUT (default 300 s).
+#   3. strata_eval.py --phase strata: sweep, runs S1-S4 on 127.0.0.1:8081, summary
+#      (bench/results/strata-summary.md; S5 writes bench/results/strata-192k-summary.md instead).
+# Env: STRATA_EVAL_PY (command for strata_eval.py; tests), STRATA_RESTORE_TIMEOUT (default 300 s),
+#      LLM_ENV_FILE, LLM_LOCAL_ENV_FILE (default config/llm.env, config/llm.local.env; the eval
+#      refuses unless the effective ENGINE is llama.cpp, exit 2).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +23,24 @@ HEALTH_URL="http://127.0.0.1:8080/health"
 
 say() { echo "[strata_eval] $*"; }
 cd "$ROOT"
+
+# The eval needs llama.cpp behind llm (its baseline, and the restore below starts llm as configured).
+# The effective ENGINE (config/llm.env, overridden by config/llm.local.env, which llm_engine.sh
+# writes), read with serve_llm.sh's llm_cfg so both agree. Neither file means llama.cpp.
+# shellcheck source=lib_llm.sh
+source "$ROOT/scripts/lib_llm.sh"
+LLM_ENV_FILE="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
+llm_cfg_files
+if [[ -f "$LLM_ENV_FILE" || -f "$LLM_LOCAL_ENV_FILE" ]]; then
+  engine="$(llm_cfg ENGINE)"
+  engine="${engine//\"/}"
+  engine="${engine//\'/}"
+  if [[ "$engine" != "llama.cpp" ]]; then
+    echo "[strata_eval] llm runs ENGINE=${engine:-?} ($LLM_ENV_FILE, $LLM_LOCAL_ENV_FILE); the eval needs llama.cpp." >&2
+    echo "[strata_eval] switch to llama.cpp first: scripts/llm_engine.sh llama.cpp fast" >&2
+    exit 2
+  fi
+fi
 
 say "This takes the 3090's llm service offline. If this script dies without restoring it, run:"
 say "    systemctl --user start llm"

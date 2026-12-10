@@ -13,6 +13,17 @@ Knobs live in the mutable dict app["cfg"] (tests may change them while the serve
                      stream_options.include_usage (default True)
   hold               asyncio.Event | None: before answering anything, wait for it to be set
                      (a backend that has gone silent)
+  api_key            str | None: when set, any request without "Authorization: Bearer <key>"
+                     gets 401 (default None: open)
+  tools              bool: answer tool-aware requests like a model would (default False).
+                     A "tools" request returns tool call(s) (get_weather: two parallel calls
+                     when "parallel" is true, else one; other tools: one call with
+                     {"city": "Paris"}); once the last message is a tool result, it answers
+                     "It is <result>." Streams send the call as split argument deltas.
+  parallel           bool: see tools (default True)
+  reasoning          bool: add a non-empty reasoning_content to non-stream replies
+  prompt_tokens      int | None: usage.prompt_tokens in non-stream replies (default 7);
+                     None: non-stream replies carry no usage object
 A request header "X-Fake-Status: <code>" makes any endpoint answer <code> with a JSON
 OpenAI-style error body. app["hits"] is a list with one entry per request received
 (its length is the request count).
@@ -40,7 +51,8 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
                   drop_after: int | None = None, usage: bool = True) -> web.Application:
     app = web.Application(client_max_size=512 * 1024 * 1024)
     cfg = {"chunks": chunks, "delay": delay, "drop_after": drop_after, "gate": None,
-           "hold": None, "usage": usage}
+           "hold": None, "usage": usage, "api_key": None, "tools": False,
+           "parallel": True, "reasoning": False, "prompt_tokens": 7}
     hits: list[str] = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # plain string keys are part of the interface
@@ -53,6 +65,10 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
         body = await request.read()
         if cfg["hold"] is not None:
             await cfg["hold"].wait()
+        if cfg["api_key"] is not None and (
+                request.headers.get("Authorization") != f"Bearer {cfg['api_key']}"):
+            return web.json_response({"error": {"message": "unauthorized", "code": 401}},
+                                     status=401, headers=_echo(request, body))
         fake = request.headers.get("X-Fake-Status")
         if fake:
             code = int(fake)
@@ -73,20 +89,59 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
             {"object": "list", "data": [{"id": "fake-model", "object": "model"}]},
             headers=_echo(request, request[BODY]))
 
+    def _calls(req: dict) -> list[dict]:
+        name = req["tools"][0]["function"]["name"]
+        cities = ["Paris", "Tokyo"] if name == "get_weather" and cfg["parallel"] else ["Paris"]
+        return [{"id": f"call_{i}", "type": "function",
+                 "function": {"name": name, "arguments": json.dumps({"city": c})}}
+                for i, c in enumerate(cities)]
+
     async def chat(request: web.Request) -> web.StreamResponse:
         body = request[BODY]
+        req: dict = {}
         try:
             req = json.loads(body or b"{}")
             stream = bool(req.get("stream"))
             want_usage = bool((req.get("stream_options") or {}).get("include_usage"))
         except (ValueError, AttributeError):
             stream, want_usage = False, False
+        smart = cfg["tools"] and isinstance(req, dict) and req.get("tools")
+        msgs = (req.get("messages") or []) if isinstance(req, dict) else []
+        if smart and stream and not (msgs and msgs[-1].get("role") == "tool"):
+            resp = web.StreamResponse(headers={"Content-Type": "text/event-stream",
+                                               **_echo(request, body)})
+            await resp.prepare(request)
+            call = _calls(req)[0]
+            args = call["function"]["arguments"]
+            pieces = [args[:4], args[4:9], args[9:]]
+            deltas = [{"tool_calls": [{"index": 0, "id": call["id"], "type": "function",
+                                       "function": {"name": call["function"]["name"],
+                                                    "arguments": ""}}]}]
+            deltas += [{"tool_calls": [{"index": 0, "function": {"arguments": p}}]}
+                       for p in pieces]
+            for d in deltas:
+                ev = {"id": "fake", "object": "chat.completion.chunk",
+                      "choices": [{"index": 0, "delta": d}]}
+                await resp.write(f"data: {json.dumps(ev)}\n\n".encode())
+            await resp.write(b"data: [DONE]\n\n")
+            await resp.write_eof()
+            return resp
         if not stream:
-            return web.json_response(
-                {"id": "fake", "object": "chat.completion",
-                 "choices": [{"index": 0, "finish_reason": "stop",
-                              "message": {"role": "assistant", "content": "hello"}}]},
-                headers=_echo(request, body))
+            message: dict = {"role": "assistant", "content": "hello"}
+            finish = "stop"
+            if smart and msgs and msgs[-1].get("role") == "tool":
+                message["content"] = f"It is {msgs[-1].get('content')}."
+            elif smart:
+                message = {"role": "assistant", "content": None, "tool_calls": _calls(req)}
+                finish = "tool_calls"
+            if cfg["reasoning"]:
+                message["reasoning_content"] = "let me think"
+            reply = {"id": "fake", "object": "chat.completion",
+                     "choices": [{"index": 0, "finish_reason": finish, "message": message}]}
+            if cfg["prompt_tokens"] is not None:
+                reply["usage"] = {"prompt_tokens": cfg["prompt_tokens"], "completion_tokens": 1,
+                                  "total_tokens": cfg["prompt_tokens"] + 1}
+            return web.json_response(reply, headers=_echo(request, body))
 
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream",
                                            "Cache-Control": "no-cache", **_echo(request, body)})

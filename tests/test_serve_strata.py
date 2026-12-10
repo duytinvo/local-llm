@@ -154,17 +154,33 @@ mode = stat.S_IMODE(os.stat(cfg_path).st_mode)
 key_ok = os.environ.get("STRATA_API_KEY") == "sekrit-123"
 print(f"fake front: key_ok={key_ok} cfg_mode={mode:o} key_in_cfg={'sekrit-123' in open(cfg_path).read()}", flush=True)
 print("fake front: engine args " + " ".join(cfg["args"]), flush=True)
-def bye(*_):
+pid_file = os.environ.get("FAKE_PID_FILE")
+if pid_file:
+    open(pid_file, "w").write(str(os.getpid()))
+term_log = os.environ.get("FAKE_TERM_LOG")
+def bye():
     print("fake front: bye", flush=True)
     os._exit(0)
-signal.signal(signal.SIGTERM, bye)
+def on_term(*_):
+    # Log every TERM; exit a little later so a second TERM would be logged too.
+    if term_log:
+        with open(term_log, "a") as f:
+            f.write("TERM\n")
+    threading.Timer(0.3, bye).start()
+signal.signal(signal.SIGTERM, on_term)
+signal.signal(signal.SIGUSR1, lambda *_: os._exit(2))  # the front dies with status 2
+loaded_file = os.environ.get("FAKE_LOADED_FILE")  # "true" | "false" | "junk" (non-JSON); unset: loaded
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200 if self.path == "/health" else 404); self.end_headers()
+        if self.path != "/health":
+            self.send_response(404); self.end_headers(); return
+        state = open(loaded_file).read().strip() if loaded_file else "true"
+        body = b"not json" if state == "junk" else json.dumps({"loaded": state == "true"}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
-
 
 def free_port():
     with socket.socket() as s:
@@ -219,3 +235,230 @@ def test_missing_python_reported_before_port(env_file):
     r = run(["UD-IQ4_XS"], env_file, STRATA_PYTHON=str(env_file.parent / "nope" / "python"))
     assert r.returncode == 2
     assert "python" in r.stderr.lower() and "in use" not in r.stderr
+
+
+# --- service mode (--service): port 8080, single TERM, engine watchdog ---
+def test_8080_refused_without_service(env_file):
+    r = run(["UD-IQ4_XS", "--dry-run"], env_file, STRATA_PORT="8080")
+    assert r.returncode == 2
+    assert "8080" in r.stderr
+
+
+def test_8080_allowed_with_service(env_file):
+    e = {k: v for k, v in os.environ.items() if k != "STRATA_PORT"}
+    r = subprocess.run(
+        [str(SERVE), "UD-IQ4_XS", "--ctx", "65536", "--spec", "3", "--spec-min-p", "0.35",
+         "--service", "--dry-run"],
+        capture_output=True, text=True, timeout=60,
+        env={**e, "STRATA_ENV_FILE": str(env_file), "LLM_KEY_FILE": str(env_file.parent / "key"),
+             "TMPDIR": str(env_file.parent)},
+    )
+    assert r.returncode == 0, r.stderr
+    t = r.stdout.split()
+    assert val(t, "--host") == "127.0.0.1" and val(t, "--port") == "8080"
+    assert "strata-service.log" in r.stdout
+    assert val(t, "--max-context") == "65536"
+
+
+@pytest.mark.parametrize("var,value", [("STRATA_WATCHDOG_S", "0"), ("STRATA_WATCHDOG_S", "x"),
+                                       ("STRATA_WATCHDOG_POLL_S", "-1"), ("STRATA_STOP_TIMEOUT_S", "0.0"),
+                                       ("STRATA_READY_TIMEOUT_S", "0"), ("STRATA_READY_TIMEOUT_S", "x")])
+def test_bad_watchdog_values_exit_2(env_file, var, value):
+    r = run(["UD-IQ4_XS", "--service", "--dry-run"], env_file, **{var: value})
+    assert r.returncode == 2
+    assert var in r.stderr
+
+
+def test_watchdog_values_ignored_without_service(env_file):
+    r = run(["UD-IQ4_XS", "--dry-run"], env_file, STRATA_WATCHDOG_S="x", STRATA_WATCHDOG_POLL_S="0")
+    assert r.returncode == 0, r.stderr
+
+
+WATCHDOG_S = 1.0
+
+
+class Service:
+    """serve_strata.sh --service against the fake front on a free port, in its own session."""
+
+    def __init__(self, env_file, tmp_path, loaded="true", **extra_env):
+        (tmp_path / "server.py").write_text(FAKE_FRONT)
+        self.tmp = tmp_path
+        self.port = free_port()
+        self.loaded = tmp_path / "loaded"
+        self.set(loaded)
+        self.term_log = tmp_path / "terms"
+        self.pid_file = tmp_path / "front.pid"
+        self.logs = tmp_path / "logs"
+        self.out_path = tmp_path / "serve.out"
+        self.out = open(self.out_path, "w+")
+        self.p = subprocess.Popen(
+            [str(SERVE), "UD-IQ4_XS", "--spec", "3", "--service"],
+            stdout=self.out, stderr=subprocess.STDOUT, start_new_session=True,
+            env={**os.environ, "STRATA_ENV_FILE": str(env_file), "LLM_KEY_FILE": str(tmp_path / "key"),
+                 "TMPDIR": str(tmp_path), "STRATA_PORT": str(self.port), "STRATA_LOG_DIR": str(self.logs),
+                 "STRATA_WATCHDOG_S": str(WATCHDOG_S), "STRATA_WATCHDOG_POLL_S": "0.1",
+                 "STRATA_STOP_TIMEOUT_S": "1",
+                 "FAKE_LOADED_FILE": str(self.loaded), "FAKE_TERM_LOG": str(self.term_log),
+                 "FAKE_PID_FILE": str(self.pid_file), **extra_env},
+        )
+
+    def set(self, state):
+        tmp = self.loaded.with_suffix(".tmp")
+        tmp.write_text(state)
+        tmp.replace(self.loaded)
+
+    def text(self):
+        return self.out_path.read_text()
+
+    def wait_for(self, needle, timeout=20):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and needle not in self.text():
+            assert self.p.poll() is None, self.text()
+            time.sleep(0.05)
+        assert needle in self.text(), self.text()
+
+    def terms(self):
+        return self.term_log.read_text().split() if self.term_log.exists() else []
+
+    def close(self):
+        if self.p.poll() is None:
+            os.killpg(self.p.pid, signal.SIGKILL)
+            self.p.wait(timeout=5)
+        self.out.close()
+
+
+@pytest.fixture
+def service(env_file, tmp_path):
+    made = []
+
+    def start(**kw):
+        s = Service(env_file, tmp_path, **kw)
+        made.append(s)
+        return s
+
+    yield start
+    for s in made:
+        s.close()
+
+
+def test_service_logs_to_service_log(service):
+    s = service()
+    s.wait_for("ready on")
+    s.p.send_signal(signal.SIGTERM)
+    assert s.p.wait(timeout=10) == 143
+    log = (s.logs / "strata-service.log").read_text()
+    assert "fake front: engine args" in log and "fake front: bye" in log
+    assert KEY not in log
+
+
+def test_watchdog_ignores_initial_load(service):
+    s = service(loaded="false")
+    time.sleep(3 * WATCHDOG_S)
+    assert s.p.poll() is None, s.text()
+    assert "ready on" not in s.text()
+    s.set("true")
+    s.wait_for("ready on")
+    time.sleep(0.5)
+    assert s.p.poll() is None, s.text()
+    assert s.terms() == []
+
+
+def test_watchdog_exits_3_when_engine_stays_down(service):
+    s = service()
+    s.wait_for("ready on")
+    s.set("false")
+    assert s.p.wait(timeout=10) == 3, s.text()
+    assert "engine not loaded for" in s.text()
+    assert s.terms() == ["TERM"]  # stopped through the single-TERM path
+    assert not health_ok(s.port)
+    assert "engine not loaded for" in (s.logs / "strata-service.log").read_text()
+
+
+def test_watchdog_counts_non_json_polls(service):
+    s = service()
+    s.wait_for("ready on")
+    s.set("junk")
+    assert s.p.wait(timeout=10) == 3, s.text()
+    assert s.terms() == ["TERM"]
+
+
+def test_watchdog_kills_a_hung_front(service):
+    s = service()
+    s.wait_for("ready on")
+    front = int(s.pid_file.read_text())
+    os.kill(front, signal.SIGSTOP)  # accepts connections, never answers, ignores TERM until resumed
+    try:
+        assert s.p.wait(timeout=15) == 3, s.text()
+    finally:
+        try:
+            os.kill(front, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+    assert "did not stop" in s.text()
+    with pytest.raises(ProcessLookupError):
+        os.kill(front, 0)
+
+
+def test_watchdog_recovers_from_blip(service):
+    s = service()
+    s.wait_for("ready on")
+    s.set("false")
+    time.sleep(WATCHDOG_S * 0.3)
+    s.set("true")
+    time.sleep(WATCHDOG_S * 1.5)
+    assert s.p.poll() is None, s.text()
+    # A second blip gets a fresh window: the first one's bad time does not carry over.
+    s.set("false")
+    time.sleep(WATCHDOG_S * 0.6)
+    s.set("true")
+    time.sleep(WATCHDOG_S * 0.5)
+    assert s.p.poll() is None, s.text()
+    assert s.terms() == []
+
+
+def test_service_forwards_single_term(service):
+    s = service()
+    s.wait_for("ready on")
+    s.p.send_signal(signal.SIGTERM)  # the script's PID only, as KillMode=mixed does
+    assert s.p.wait(timeout=10) == 143, s.text()
+    assert s.terms() == ["TERM"]
+    assert not health_ok(s.port)
+    assert list(s.tmp.glob("strata-run.*")) == []
+
+
+def test_service_front_exit_while_serving_is_1(service):
+    s = service()
+    s.wait_for("ready on")
+    os.kill(int(s.pid_file.read_text()), signal.SIGUSR1)  # the front exits with status 2
+    assert s.p.wait(timeout=10) == 1, s.text()
+
+
+def test_service_front_exit_during_load_passes_status_through(service):
+    s = service(loaded="false")
+    deadline = time.monotonic() + 20
+    while not s.pid_file.exists():
+        assert time.monotonic() < deadline and s.p.poll() is None, s.text()
+        time.sleep(0.05)
+    os.kill(int(s.pid_file.read_text()), signal.SIGUSR1)  # e.g. a config error: status 2
+    assert s.p.wait(timeout=10) == 2, s.text()  # RestartPreventExitStatus stops the restart loop
+
+
+def test_service_busy_port_exits_1(env_file, tmp_path):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        r = run(["UD-IQ4_XS", "--service"], env_file, STRATA_PORT=str(port),
+                STRATA_LOG_DIR=str(tmp_path / "logs"))
+    assert r.returncode == 1, r.stderr
+    assert "in use" in r.stderr
+
+
+def test_ready_timeout_is_a_deadline_and_stops_the_front(service):
+    s = service(loaded="false", STRATA_READY_TIMEOUT_S="1.5")
+    t0 = time.monotonic()
+    assert s.p.wait(timeout=15) == 1, s.text()
+    assert time.monotonic() - t0 < 10
+    assert "not ready after 1.5s, stopping" in s.text() and "ready on" not in s.text()
+    assert s.terms() == ["TERM"]  # stopped through stop_front's single TERM
+    assert not health_ok(s.port)

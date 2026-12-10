@@ -1,14 +1,17 @@
 [Unit]
-Description=Local LLM server (llama.cpp, Qwen4-35B-A3B)
+Description=Local LLM server (Qwen4-35B-A3B; engine chosen by config/llm.env)
 
 [Service]
 Type=simple
-ExecStart=@ROOT@/scripts/serve.sh fast
+ExecStart=@ROOT@/scripts/serve_llm.sh
 Restart=always
 RestartSec=5
-TimeoutStopSec=60
+# Type=simple: this does not bound readiness; the serve scripts bound their own ready wait.
+TimeoutStartSec=600
+TimeoutStopSec=90
+KillMode=mixed
 SuccessExitStatus=143
-# serve.sh exits 2 on config errors (missing model, bad preset): don't retry forever.
+# The serve scripts exit 2 on config errors (missing model, bad preset): don't retry forever.
 RestartPreventExitStatus=2
 
 [Install]

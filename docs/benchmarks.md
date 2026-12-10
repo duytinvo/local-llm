@@ -96,14 +96,15 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 
 Each cell: decode tok/s / time to first token; long documents also show how fast the prompt was read.
 
-| workload | strata 3f72fa282 · long · Dec 10 10:41 | strata 3f72fa282 · long · Dec 10 10:36 | llama.cpp f7c9e791e · max · Dec 10 01:10 | llama.cpp f7c9e791e · long · Dec 10 01:03 | llama.cpp f7c9e791e · fast · Dec 10 00:44 | llama.cpp f7c9e791e · long · Dec 10 00:43 |
-|---|---|---|---|---|---|---|
-| code | 254.4 / 0.14 s | 261.1 / 0.15 s | 123.2 / 0.28 s | 141.2 / 0.23 s | 193.2 / 0.12 s | 164.2 / 0.19 s |
-| prose | 203.8 / 0.19 s | 201.2 / 0.18 s | 91.7 / 0.27 s | 101.5 / 0.22 s | 143.0 / 0.12 s | 112.3 / 0.18 s |
-| tool call | 367.7 / 0.20 s | 374.5 / 0.20 s | 197.8 / 0.21 s | 228.8 / 0.17 s | 301.2 / 0.13 s | ✗ |
-| ~32K-token document | 271.7 / 7.0 s (4,396 tok/s read) | 269.9 / 7.2 s (4,276 tok/s read) | 127.1 / 20.6 s (1,500 tok/s read) | 143.3 / 17.5 s (1,768 tok/s read) | 182.5 / 10.7 s (2,894 tok/s read) | ✗ |
-| ~100K-token document | 250.6 / 23.4 s (4,126 tok/s read) | 260.0 / 24.0 s (4,024 tok/s read) | 120.1 / 64.9 s (1,486 tok/s read) | 132.4 / 55.2 s (1,747 tok/s read) | — | ✗ |
+| workload | strata 3f72fa282 · max · Dec 10 12:30 | strata 3f72fa282 · long · Dec 10 10:41 | strata 3f72fa282 · long · Dec 10 10:36 | llama.cpp f7c9e791e · max · Dec 10 01:10 | llama.cpp f7c9e791e · long · Dec 10 01:03 | llama.cpp f7c9e791e · fast · Dec 10 00:44 | llama.cpp f7c9e791e · long · Dec 10 00:43 |
+|---|---|---|---|---|---|---|---|
+| code | 275.5 / 0.15 s | 254.4 / 0.14 s | 261.1 / 0.15 s | 123.2 / 0.28 s | 141.2 / 0.23 s | 193.2 / 0.12 s | 164.2 / 0.19 s |
+| prose | 203.9 / 0.18 s | 203.8 / 0.19 s | 201.2 / 0.18 s | 91.7 / 0.27 s | 101.5 / 0.22 s | 143.0 / 0.12 s | 112.3 / 0.18 s |
+| tool call | 428.7 / 0.20 s | 367.7 / 0.20 s | 374.5 / 0.20 s | 197.8 / 0.21 s | 228.8 / 0.17 s | 301.2 / 0.13 s | ✗ |
+| ~32K-token document | 274.8 / 7.0 s (4,394 tok/s read) | 271.7 / 7.0 s (4,396 tok/s read) | 269.9 / 7.2 s (4,276 tok/s read) | 127.1 / 20.6 s (1,500 tok/s read) | 143.3 / 17.5 s (1,768 tok/s read) | 182.5 / 10.7 s (2,894 tok/s read) | ✗ |
+| ~100K-token document | 253.1 / 23.7 s (4,069 tok/s read) | 250.6 / 23.4 s (4,126 tok/s read) | 260.0 / 24.0 s (4,024 tok/s read) | 120.1 / 64.9 s (1,486 tok/s read) | 132.4 / 55.2 s (1,747 tok/s read) | — | ✗ |
 
+- strata 3f72fa282 · max · Dec 10 12:30: ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596
 - strata 3f72fa282 · long · Dec 10 10:41: ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787
 - strata 3f72fa282 · long · Dec 10 10:36: ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597
 - llama.cpp f7c9e791e · max · Dec 10 01:10: MAX_CTX=196608 MAX_KV=q8_0 MAX_MOE_CACHE_MIB=0 MAX_MTP_N=2 MAX_N_CPU_MOE=11
@@ -201,3 +202,8 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 | strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | long32k | 269.9 | 4275.7 | 7.228 | ✓ |
 | strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | prose | 201.2 | 335.8 | 0.182 | ✓ |
 | strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | tool | 374.5 | 950.3 | 0.199 | ✓ |
+| strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | code | 275.5 | 486.2 | 0.147 | ✓ |
+| strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | long100k | 253.1 | 4069.4 | 23.699 | ✓ |
+| strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | long32k | 274.8 | 4394.1 | 7.033 | ✓ |
+| strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | prose | 203.9 | 328.7 | 0.185 | ✓ |
+| strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | tool | 428.7 | 934.0 | 0.202 | ✓ |

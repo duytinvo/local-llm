@@ -1,11 +1,12 @@
 # local-llm
 
 A private, OpenAI-compatible LLM endpoint for a local assistant: **Qwen4-35B-A3B**
-(MoE, ~3B active, vision) served by llama.cpp and tuned for decode speed.
+(MoE, ~3B active, vision) served by Strata on both machines, with llama.cpp as the fallback
+(and the 3090's rollback engine), tuned for decode speed.
 
-- **Linux / RTX 3090 (24 GB)**: the main server. UD-IQ4_XS, everything on the GPU except
-  the ~11.5 GB engram table, which stays in RAM, plus MTP speculative decoding. Exposed to
-  your tailnet over HTTPS.
+- **Linux / RTX 3090 (24 GB)**: the main server, running Strata since 2026-12-10 (llama.cpp
+  is the rollback engine). UD-IQ4_XS, 196608-token context, MTP speculative decoding. Exposed
+  to your tailnet over HTTPS.
 - **MacBook (M5 Max, 64 GB)**: a router on `127.0.0.1:8080` that forwards to the 3090 when
   it is reachable. When it isn't, the router starts a local engine on demand (Strata on Metal,
   falling back to llama-server) and stops it again once the 3090 is back, or after it has been
@@ -18,7 +19,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 ```
 
 ```
- Mac app ──► router :8080 ──(3090 up)──► https://<linux-host>.<tailnet>.ts.net ──► llama-server :8080 (3090)
+ Mac app ──► router :8080 ──(3090 up)──► https://<linux-host>.<tailnet>.ts.net ──► Strata :8080 (3090)
                          └─(3090 down)─► Strata :8081 (Metal, started on demand; llama-server if Strata fails)
 ```
 
@@ -28,7 +29,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 |---|---|---|
 | 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
 | 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
-| 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | evaluated (#11): faster on every workload at matched quant, same quality; recommended. Switching the `llm` service to Strata is next |
+| 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | switched 2026-12-10: the `llm` service runs Strata v0.2.29, preset `max` (192K); see "Strata on the 3090" and `docs/superpowers/specs/2026-12-10-strata-service-design.md` |
 
 Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
 Research notes: `docs/research/`. Benchmarks: `docs/benchmarks.md`.
@@ -94,17 +95,17 @@ kill %1
 
 .venv/bin/python scripts/tune.py               # ~1–2 h; rewrites config/presets.env + docs/benchmarks.md
 
-scripts/install_service.sh    # systemd user service "llm" (preset fast), linger on: starts at boot
+scripts/install_service.sh    # systemd user service "llm" (runs scripts/serve_llm.sh), linger on: starts at boot
 scripts/expose.sh             # tailscale serve: https://<linux-host>.<tailnet>.ts.net/v1
                               # (--off removes it, but resets *every* tailscale serve config on the host)
 ```
 
-**Presets** (`config/presets.env`, written by the tuner; all use MTP depth 2 and q8_0 KV).
+**llama.cpp presets** (the rollback engine; `config/presets.env`, written by the tuner; all use MTP depth 2 and q8_0 KV).
 Decode speeds were measured on the 3090 with llama.cpp f7c9e791e (details in `docs/benchmarks.md`):
 
 | preset | context | expert layers on CPU | code / prose tok/s | ~97K-token doc | for |
 |---|---|---|---|---|---|
-| `fast` | 32K | 0 | 193 / 143 | n/a | everyday chat and code (service default) |
+| `fast` | 32K | 0 | 193 / 143 | n/a | everyday chat and code (rollback default) |
 | `long` | 128K | 7 | 141 / 102 | 132 tok/s, 55 s to first token | documents, codebases |
 | `max` | 192K | 11 | 123 / 92 | 120 tok/s, 65 s to first token | very large inputs |
 
@@ -112,23 +113,58 @@ The tuner only accepts configs that leave ≥ 768 MiB of VRAM free. Configs with
 fine but crashed later with CUDA OOM on new request shapes.
 
 **Service:**
-- Logs: `journalctl --user -u llm -f`.
-- Restart: `systemctl --user restart llm`.
+- The `llm` unit runs `scripts/serve_llm.sh`, which reads `ENGINE` and `PRESET` from
+  `config/llm.env` (tracked default: Strata `max`), overridden key by key by
+  `config/llm.local.env` (git-ignored) when it exists. `scripts/lib_llm.sh` holds the shared
+  parser and unit renderer.
+- Logs: `journalctl --user -u llm -f`; Strata also writes `logs/strata-service.log`, which
+  is never rotated: truncate it by hand now and then, with the service stopped.
+- Restart: `systemctl --user restart llm`. `Restart=always` brings it back after a crash.
 - Stop: `systemctl --user stop llm`. `Restart=always` doesn't undo an explicit stop. It
   starts again at boot, or with `systemctl --user start llm`.
-- `Restart=always` brings it back after a crash or an external kill.
-- Switch the preset:
+- Watchdog: if Strata reports `loaded: false` for 30 s after its first load, the service
+  exits 3 and systemd restarts it. So an authenticated `POST /unload` to Strata restarts the
+  unit after 30 s; to free the GPU, stop the service instead.
+- Binds `127.0.0.1` only and always requires the key.
+
+**Switch engine or preset** (only with `llm_engine.sh`):
 
 ```bash
-systemctl --user edit llm     # add these three lines:
-# [Service]
-# ExecStart=
-# ExecStart=%h/projects/local-llm/scripts/serve.sh long
-systemctl --user restart llm
+scripts/llm_engine.sh                     # status (the effective engine and preset)
+scripts/llm_engine.sh strata [preset]     # Strata (preset from config/strata.presets.env)
+scripts/llm_engine.sh llama.cpp fast      # rollback; llama.cpp presets fast / long / max
 ```
 
-`scripts/serve.sh <preset> [--dry-run]` binds `127.0.0.1` only, always requires the key,
-and prints an OOM hint if the preset doesn't fit.
+`llm_engine.sh` writes the git-ignored `config/llm.local.env` and never touches the tracked
+`config/llm.env`, so a switch or rollback leaves `git status` clean. To go back to the tracked
+default, run `scripts/llm_engine.sh strata max` (or delete `config/llm.local.env` and restart `llm`).
+
+**One request at a time:** Strata serves a single request at once (FIFO queue), so
+concurrent clients take turns. Strata also takes ~37 GB RAM; heavy jobs on the box can push
+it into swap. The Mac router treats a remote `/health` with `"loaded": false` as down.
+
+## Strata on the 3090
+
+Live engine since 2026-12-10: Strata v0.2.29 (pinned in `config/strata.env`), UD-IQ4_XS, one
+preset, `max` = 196608 context, MTP spec 3 / min-p 0.35, generated into
+`config/strata.presets.env`. Measured at 192K (`bench/results/strata-192k-summary.md`):
+
+| engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
+|---|---|---|---|---|---|---|
+| Strata `max` | 275.5 | 203.9 | 428.7 | 274.8 | 253.1 | 23.7 s |
+| llama.cpp `max` | 123.2 | 91.7 | 197.8 | 127.1 | 120.1 | 64.9 s |
+
+(decode tok/s; 2.11-2.24x.) Peak VRAM 23596 MiB, peak RSS 37070 MiB, Strata swap 0. On code,
+prose and long100k, 192K decode is within ±6% of Strata at 128K (tool was 1.14×), hence a
+single preset.
+
+- **Live checks** (`scripts/strata_live_checks.py`, through the tailnet URL, 2026-12-10):
+  multi_turn_tools, parallel_tools, stream_tools, thinking_off, long_sampled, auth_required
+  and over_128k all passed.
+- **Re-measure presets:** switch to llama.cpp first (the eval refuses to run unless
+  `ENGINE=llama.cpp`), then `scripts/strata_eval.sh --only S5 --skip-sweep`.
+- **Upgrades:** Strata stays pinned. Run the pack check, smoke test and bench before serving
+  a new version. Full evaluation: `docs/strata-eval.md`.
 
 ## Strata on the 3090 (evaluation)
 
@@ -154,7 +190,7 @@ scripts/serve_strata.sh UD-IQ4_XS --ctx 32768   # manual run on 127.0.0.1:8081 (
 scripts/strata_eval.sh        # the whole evaluation; takes llm (and the tailnet) offline, then restores it
 ```
 
-`llm.service` still runs llama.cpp; moving it to Strata is a separate job.
+Since 2026-12-10 `llm.service` runs Strata (see "Strata on the 3090" above); llama.cpp stays installed for rollback.
 
 ## Mac setup
 
