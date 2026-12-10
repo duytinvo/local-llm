@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -12,6 +13,17 @@ import aiohttp
 log = logging.getLogger(__name__)
 
 State = Literal["disabled", "unknown", "up", "down"]
+
+
+def probe_ok(status: int, body: bytes) -> bool:
+    """200 means up, except a JSON body with "loaded": false (Strata's idle /health)."""
+    if status != 200:
+        return False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return True
+    return not (isinstance(data, dict) and data.get("loaded") is False)
 
 
 def default_clock() -> float:
@@ -77,7 +89,8 @@ class RemoteHealth:
                 timeout=aiohttp.ClientTimeout(total=self.timeout_s))
         try:
             async with self._session.get(f"{self.base_url}/health") as resp:
-                return resp.status == 200
+                body = await resp.content.read(65536)
+                return probe_ok(resp.status, body)
         except Exception:
             return False
 
