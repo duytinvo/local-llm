@@ -52,7 +52,7 @@ RTX 3090 24 GB (sm_86, driver 580.95, CUDA 13 capable); 62 GB RAM; 24 threads; U
 |---|---|
 | Engine | llama.cpp `llama-server`, latest master, native CUDA build for sm_86 |
 | Model | `unsloth/Qwen4-35B-A3B-GGUF` **UD-IQ4_XS** (2 shards, ~32 GB) + `mmproj-F16.gguf` |
-| Engram placement | `-ot per_layer_token_embd=CPU` + `--no-mmap` (fully RAM-resident) |
+| Engram placement | `-ot per_layer_token_embd=CPU` + `--load-mode none --lazy-mode off` (fully RAM-resident; `--no-mmap` was removed upstream in llama.cpp #28334) |
 | Everything else | On GPU: `-ngl 99`, `--n-cpu-moe` 0 unless a preset's context requires more |
 | Speculative decoding | MTP depth ∈ {0, 1, 2}, chosen per preset by the tuner |
 | Bind | `127.0.0.1:8080`, API key required |
@@ -65,7 +65,7 @@ The first step after building llama.cpp is a check script (`scripts/check_flags.
 greps `llama-server --help` for each flag this design relies on and prints
 present/missing:
 
-`-ot`/`--override-tensor`, `--no-mmap`, `--n-cpu-moe`, `--spec-type` (value `draft-mtp`),
+`-ot`/`--override-tensor`, `--load-mode`, `--lazy-mode`, `--n-cpu-moe`, `--spec-type` (value `draft-mtp`),
 `--spec-draft-n-max`, `-fa`, `--jinja`, `--mmproj`, `--api-key-file`, `--metrics`,
 `--moe-cache-mib`, `--reasoning`.
 
@@ -116,16 +116,21 @@ Reused unchanged by 1b (Mac) and 1c (Strata).
 
 For each preset:
 
-1. For each MTP depth in {0, 1, 2}: find the smallest `N_CPU_MOE` in [0, 64] at which
+1. For each MTP depth in {0, 1, 2}: find the smallest `N_CPU_MOE` in [0, 40] (the model's layer count) at which
    the server loads with the preset's context and serves a ~2K-token request (binary
-   search; fit is monotone in `N_CPU_MOE`; llama.cpp allocates the full KV cache at
-   load, so a successful load is the main signal).
+   search, assuming fit is monotone in `N_CPU_MOE`; free VRAM is a noisy whole-GPU sample, so
+   the result can be one layer above the true minimum, but whatever is chosen did fit; llama.cpp allocates the full KV cache at
+   load, so a successful load is the main signal), **and still leaves ≥ 768 MiB of free
+   VRAM** (`MIN_FREE_MIB`). Loading is not enough: CUDA builds a graph per new request
+   shape, and a `long` config that loaded with 186 MiB free crashed on the tool workload.
 2. For each fitting candidate, run the harness `code` + `prose` workloads.
 3. If `--moe-cache-mib` exists and the candidate has `N_CPU_MOE > 0`, also try it with
-   the remaining free VRAM (measured via nvidia-smi minus 1 GiB margin).
+   the remaining free VRAM minus `MIN_FREE_MIB` and a 512 MiB margin; a candidate whose free
+   VRAM drops below `MIN_FREE_MIB` during its benchmark is rejected.
 4. Pick the candidate with the highest mean decode tok/s across code + prose.
-5. Verify the winner with one request filling ~90% of the preset's context. If it fails,
-   add 1 to `N_CPU_MOE` and retry (up to 3 times), else mark the preset as not fitting.
+5. Verify the winner with one request filling ~85% of the preset's context, which must also
+   leave ≥ `MIN_FREE_MIB` free. If it fails, add 1 to `N_CPU_MOE` (at most 40) and retry
+   (up to 3 times), else mark the preset as not fitting.
 6. Write the verified `N_CPU_MOE`, `MTP_N`, `MOE_CACHE_MIB` into `presets.env`.
 
 All candidates' results go to `results.jsonl` so the choice is auditable.
@@ -147,8 +152,8 @@ All candidates' results go to `results.jsonl` so the choice is auditable.
 - `serve.sh <preset> [--dry-run]`: validate, build args, launch, wait for `/health`
   (300 s), CUDA OOM hint.
 - `smoke_test.py`: basic, stream, tool call, vision, `--long` needle test (~100K), now
-  sending the thinking-off field from `config/client.env` for the non-long checks.
-- systemd user unit running `serve.sh fast`, `Restart=on-failure`, linger enabled.
+  sending the thinking-off field (`config/client.<host>.env`, else `config/client.env`) on every check.
+- systemd user unit running `serve.sh fast`, `Restart=always` (llama-server exits 0 on SIGTERM, which `on-failure` would not restart; `systemctl stop` still stops it), `RestartPreventExitStatus=2` (config errors), linger enabled.
 - Unit tests for all pure logic, runnable without a GPU.
 
 ## Error handling

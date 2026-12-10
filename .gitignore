@@ -1,4 +1,8 @@
 models/
 llama.cpp/
+logs/
+.venv/
 *.gguf
 __pycache__/
+config/router.local.env
+config/client.*.env
