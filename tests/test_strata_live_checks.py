@@ -57,8 +57,10 @@ def test_check_passes(fake, capsys, name):
 
 
 def test_over_128k_runs_only_with_long_ctx(fake, capsys):
+    fake["cfg"]["prompt_tokens"] = 150_000
     code, lines = _run(fake, capsys, "--long-ctx", "200000")
-    assert "over_128k: ok" in lines and code == 0
+    assert "over_128k: ok prompt_tokens=150000 (need > 131072); answer: 'hello'" in lines
+    assert code == 0
     _, lines = _run(fake, capsys, "--long-ctx", "131072")
     assert not any(l.startswith("over_128k") for l in lines)
 
@@ -102,3 +104,12 @@ def test_default_base_url_from_tailscale(monkeypatch):
         stdout = '{"Self": {"DNSName": "box.tail.ts.net."}}'
     monkeypatch.setattr(slc.subprocess, "run", lambda *a, **k: R())
     assert slc.default_base_url() == "https://box.tail.ts.net/v1"
+
+
+@pytest.mark.parametrize("tokens,shown", [(131072, "prompt_tokens=131072"),
+                                          (None, "prompt_tokens=missing")])
+def test_over_128k_fails_unless_prompt_past_128k(fake, capsys, tokens, shown):
+    fake["cfg"]["prompt_tokens"] = tokens
+    code, lines = _run(fake, capsys, "--long-ctx", "200000")
+    line = next(l for l in lines if l.startswith("over_128k"))
+    assert line.startswith("over_128k: FAIL") and shown in line and code == 1

@@ -148,13 +148,20 @@ def auth_required(c: Client) -> tuple[bool, str]:
         return e.code in (401, 403), f"HTTP {e.code}"
 
 
+SHOW_OK_DETAIL = {"over_128k"}  # checks whose detail (here: the prompt token count) is printed on ok
+
+
 def over_128k(c: Client) -> tuple[bool, str]:
     from bench.workloads import make_document
 
     prompt = make_document(150_000) + "\n\nName one town mentioned in the document above."
-    content = _msg(c.chat([{"role": "user", "content": prompt}], timeout=LONG_TIMEOUT,
-                          max_tokens=256)).get("content") or ""
-    return bool(content.strip()), f"answer: {content[:60]!r}"
+    resp = c.chat([{"role": "user", "content": prompt}], timeout=LONG_TIMEOUT, max_tokens=256)
+    content = _msg(resp).get("content") or ""
+    n = (resp.get("usage") or {}).get("prompt_tokens")
+    over = isinstance(n, int) and n > 131072  # the point of the check: a prompt past 128K
+    return (bool(content.strip()) and over,
+            f"prompt_tokens={n if n is not None else 'missing'} (need > 131072); "
+            f"answer: {content[:60]!r}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -187,8 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as e:  # report every failure, keep going
             ok, detail = False, f"{type(e).__name__}: {e}"
         failed |= not ok
-        print(f"{name}: ok" if ok else f"{name}: FAIL {' '.join(detail.split())[:200]}",
-              flush=True)
+        detail = ' '.join(detail.split())[:200]
+        print((f"{name}: ok" + (f" {detail}" if name in SHOW_OK_DETAIL else "")) if ok
+              else f"{name}: FAIL {detail}", flush=True)
     return 1 if failed else 0
 
 

@@ -22,6 +22,8 @@ Knobs live in the mutable dict app["cfg"] (tests may change them while the serve
                      "It is <result>." Streams send the call as split argument deltas.
   parallel           bool: see tools (default True)
   reasoning          bool: add a non-empty reasoning_content to non-stream replies
+  prompt_tokens      int | None: usage.prompt_tokens in non-stream replies (default 7);
+                     None: non-stream replies carry no usage object
 A request header "X-Fake-Status: <code>" makes any endpoint answer <code> with a JSON
 OpenAI-style error body. app["hits"] is a list with one entry per request received
 (its length is the request count).
@@ -50,7 +52,7 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
     app = web.Application(client_max_size=512 * 1024 * 1024)
     cfg = {"chunks": chunks, "delay": delay, "drop_after": drop_after, "gate": None,
            "hold": None, "usage": usage, "api_key": None, "tools": False,
-           "parallel": True, "reasoning": False}
+           "parallel": True, "reasoning": False, "prompt_tokens": 7}
     hits: list[str] = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # plain string keys are part of the interface
@@ -134,10 +136,12 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
                 finish = "tool_calls"
             if cfg["reasoning"]:
                 message["reasoning_content"] = "let me think"
-            return web.json_response(
-                {"id": "fake", "object": "chat.completion",
-                 "choices": [{"index": 0, "finish_reason": finish, "message": message}]},
-                headers=_echo(request, body))
+            reply = {"id": "fake", "object": "chat.completion",
+                     "choices": [{"index": 0, "finish_reason": finish, "message": message}]}
+            if cfg["prompt_tokens"] is not None:
+                reply["usage"] = {"prompt_tokens": cfg["prompt_tokens"], "completion_tokens": 1,
+                                  "total_tokens": cfg["prompt_tokens"] + 1}
+            return web.json_response(reply, headers=_echo(request, body))
 
         resp = web.StreamResponse(headers={"Content-Type": "text/event-stream",
                                            "Cache-Control": "no-cache", **_echo(request, body)})
