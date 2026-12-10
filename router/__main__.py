@@ -1,0 +1,92 @@
+"""Entry point: python -m router (run by launchd; logs go to stderr -> logs/router.log)."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import logging
+import sys
+from typing import AsyncIterator
+
+from aiohttp import web
+
+from common import read_key
+from router.app import SERVER_KWARGS, make_app
+from router.config import RouterConfig, load_config
+from router.health import RemoteHealth
+from router.local_server import LocalServer
+from router.presets import MacPreset, build_args, load_preset
+
+log = logging.getLogger("router")
+
+
+def check_files(p: MacPreset, cfg: RouterConfig) -> MacPreset:
+    """Raise FileNotFoundError naming the first missing file the local server needs."""
+    for what, path in (("llama-server", cfg.llama_server), ("model file", p.model),
+                       ("mmproj file", p.mmproj), ("API key file", cfg.key_file)):
+        if not path.is_file():
+            raise FileNotFoundError(f"{what} not found: {path}")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="python -m router",
+        description="Route OpenAI-compatible requests to the remote 3090 or a local "
+                    "llama-server (settings: config/router.env, config/router.local.env, "
+                    "environment).")
+    ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    cfg = load_config()
+    try:
+        key = read_key(cfg.key_file)
+    except OSError as e:
+        print(f"router: cannot read API key file {cfg.key_file}: {e.strerror or e}",
+              file=sys.stderr)
+        return 2
+    if not key:
+        print(f"router: API key file {cfg.key_file} is empty", file=sys.stderr)
+        return 2
+
+    local = LocalServer(
+        cmd_factory=lambda: [str(cfg.llama_server), *build_args(
+            check_files(load_preset(cfg.presets_file, cfg.local_preset), cfg),
+            cfg.local_port, cfg.key_file)],
+        port=cfg.local_port,
+        ready_timeout_s=cfg.local_ready_timeout_s,
+        idle_timeout_s=cfg.idle_timeout_s,
+        log_path=cfg.log_dir / "local-server.log",
+        pid_path=cfg.log_dir / "local-server.pid",
+    )
+    health = RemoteHealth(cfg.remote_url, cfg.health_interval_s, cfg.health_fails_down,
+                          on_up=local.request_stop)
+    if not cfg.remote_url:
+        log.warning("REMOTE_URL is not set: running local-only")
+
+    app = make_app(cfg, key, health, local)
+
+    async def background(app: web.Application) -> AsyncIterator[None]:
+        tasks = [asyncio.create_task(health.run(), name="remote-health"),
+                 asyncio.create_task(local.idle_watch(), name="local-idle-watch")]
+        yield
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await t
+        await local.close()
+        await health.close()
+        # make_app's own cleanup (registered earlier) then closes the upstream session.
+
+    app.cleanup_ctx.append(background)
+    log.info("router listening on 127.0.0.1:%d (remote=%s, local preset=%s, port %d)",
+             cfg.router_port, cfg.remote_url or "-", cfg.local_preset, cfg.local_port)
+    web.run_app(app, host="127.0.0.1", port=cfg.router_port, print=None,
+                access_log=None, **SERVER_KWARGS)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

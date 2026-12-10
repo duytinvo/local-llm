@@ -1,0 +1,324 @@
+import asyncio
+import contextlib
+import json
+from pathlib import Path
+
+import aiohttp
+import pytest
+
+from fake_openai_server import make_fake_app
+from router.app import make_app, pick_backend
+from router.config import RouterConfig
+from router.health import RemoteHealth
+from router.local_server import LocalServerError
+
+KEY = "test-key-123"
+AUTH = {"Authorization": f"Bearer {KEY}"}
+STREAM_BODY = {"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+
+
+class StubLocal:
+    """Stands in for LocalServer: settable ensure_ready failure, real counting lease."""
+
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url
+        self.state = "stopped"
+        self.pid = None
+        self.in_flight = 0
+        self.idle_s = None
+        self.last_error = None
+        self.ready_calls = 0
+        self.fail: Exception | None = None
+
+    async def ensure_ready(self) -> None:
+        self.ready_calls += 1
+        if self.fail is not None:
+            raise self.fail
+        self.state = "ready"
+
+    @contextlib.asynccontextmanager
+    async def lease(self):
+        self.in_flight += 1
+        try:
+            yield
+        finally:
+            self.in_flight -= 1
+
+
+class Router:
+    pass
+
+
+def make_cfg(remote_url: str) -> RouterConfig:
+    return RouterConfig(
+        router_port=0, remote_url=remote_url, local_port=0, local_preset="long",
+        idle_timeout_s=600, health_interval_s=5, health_fails_down=1,
+        local_ready_timeout_s=5, key_file=Path("/nonexistent/key"),
+        presets_file=Path("/nonexistent/presets"), llama_server=Path("/nonexistent/ls"),
+        log_dir=Path("/nonexistent/logs"))
+
+
+@pytest.fixture
+async def router(aiohttp_client, aiohttp_server):
+    r = Router()
+    r.remote_app = make_fake_app()
+    r.local_app = make_fake_app()
+    r.remote_server = await aiohttp_server(r.remote_app)
+    r.local_server = await aiohttp_server(r.local_app)
+    r.remote_up = True
+
+    async def probe():
+        return r.remote_up
+
+    r.health = RemoteHealth(str(r.remote_server.make_url("")).rstrip("/"), 5.0, 1, probe=probe)
+    r.local = StubLocal(str(r.local_server.make_url("")).rstrip("/"))
+    r.cfg = make_cfg(r.health.base_url)
+
+    async def set_remote(up: bool) -> None:
+        r.remote_up = up
+        await r.health.check()
+
+    r.set_remote = set_remote
+    # aiohttp's TestServer always enables handler_cancellation (main() sets it too).
+    r.client = await aiohttp_client(make_app(r.cfg, KEY, r.health, r.local))
+    yield r
+    for app in (r.remote_app, r.local_app):
+        if app["cfg"]["gate"] is not None:
+            app["cfg"]["gate"].set()
+    await r.health.close()
+
+
+async def read_events(resp, limit=100):
+    events = []
+    while len(events) < limit:
+        line = await resp.content.readline()
+        if not line:
+            break
+        line = line.strip()
+        if line.startswith(b"data: "):
+            events.append(line[6:].decode())
+    return events
+
+
+def test_pick_backend():
+    assert pick_backend("up") == "remote"
+    for s in ("down", "unknown", "disabled"):
+        assert pick_backend(s) == "local"
+
+
+async def test_401_without_key(router):
+    resp = await router.client.get("/v1/models")
+    assert resp.status == 401
+    assert (await resp.json())["error"]["code"] == "invalid_api_key"
+    resp = await router.client.get("/v1/models", headers={"Authorization": "Bearer wrong"})
+    assert resp.status == 401
+    assert router.remote_app["hits"] == [] and router.local_app["hits"] == []
+
+
+async def test_routes_remote_when_up(router):
+    resp = await router.client.get("/v1/models", headers=AUTH)
+    assert resp.status == 200
+    assert resp.headers["X-Router-Backend"] == "remote"
+    assert len(router.remote_app["hits"]) == 1
+    assert len(router.local_app["hits"]) == 0
+    assert router.local.ready_calls == 0
+
+
+async def test_routes_local_when_down(router):
+    await router.set_remote(False)
+    resp = await router.client.get("/v1/models?x=1", headers=AUTH)
+    assert resp.status == 200
+    assert resp.headers["X-Router-Backend"] == "local"
+    assert router.local.ready_calls == 1
+    assert router.local_app["hits"] == ["GET /v1/models?x=1"]
+    assert router.remote_app["hits"] == []
+    assert router.local.in_flight == 0
+
+
+async def test_key_replaced_upstream(router):
+    resp = await router.client.get("/v1/models", headers=AUTH)
+    assert resp.headers["X-Echo-Auth"] == f"Bearer {KEY}"
+
+
+async def test_stream_passthrough_incremental(router):
+    gate = asyncio.Event()
+    router.remote_app["cfg"]["gate"] = gate  # upstream holds events 2..5 until released
+    resp = await asyncio.wait_for(
+        router.client.post("/v1/chat/completions", json=STREAM_BODY, headers=AUTH), timeout=5)
+    assert resp.status == 200
+    assert resp.headers["Content-Type"].startswith("text/event-stream")
+    # The first event must reach the client while the upstream is still blocked.
+    first = await asyncio.wait_for(read_events(resp, limit=1), timeout=5)
+    assert not gate.is_set()
+    assert json.loads(first[0])["choices"][0]["delta"]["content"] == "tok0"
+    gate.set()
+    rest = await asyncio.wait_for(read_events(resp), timeout=5)
+    events = first + rest
+    assert events[-1] == "[DONE]"
+    assert [json.loads(e)["choices"][0]["delta"]["content"] for e in events[:-1]] == [
+        f"tok{i}" for i in range(5)]
+
+
+async def test_midstream_drop_not_retried(router):
+    router.remote_app["cfg"]["drop_after"] = 2
+    resp = await router.client.post("/v1/chat/completions", json=STREAM_BODY, headers=AUTH)
+    assert resp.status == 200
+    try:
+        events = await asyncio.wait_for(read_events(resp), timeout=5)
+    except aiohttp.ClientPayloadError:
+        events = None  # connection closed mid-body: the client sees an error
+    if events is not None:  # or the stream ended early, without [DONE]
+        assert "[DONE]" not in events and len(events) <= 2
+    assert len(router.remote_app["hits"]) == 1
+    assert len(router.local_app["hits"]) == 0
+    assert router.local.ready_calls == 0
+
+
+async def test_connect_error_502(router):
+    await router.remote_server.close()  # health still says "up"; nothing listening
+    resp = await router.client.get("/v1/models", headers=AUTH)
+    assert resp.status == 502
+    body = await resp.json()
+    assert body["error"]["code"] == "upstream_unreachable"
+    assert body["error"]["type"] == "router_error"
+    assert resp.headers["X-Router-Backend"] == "remote"
+    assert router.local.ready_calls == 0
+
+
+async def test_local_unavailable_503(router):
+    await router.set_remote(False)
+    router.local.fail = LocalServerError("model file not found: X.gguf")
+    resp = await router.client.get("/v1/models", headers=AUTH)
+    assert resp.status == 503
+    body = await resp.json()
+    assert body["error"]["code"] == "local_unavailable"
+    assert "X.gguf" in body["error"]["message"]
+    assert router.local.in_flight == 0
+    assert router.local_app["hits"] == []
+
+
+async def test_client_disconnect_releases_lease(router):
+    await router.set_remote(False)
+    gate = asyncio.Event()
+    router.local_app["cfg"]["gate"] = gate  # upstream never finishes on its own
+    resp = await asyncio.wait_for(
+        router.client.post("/v1/chat/completions", json=STREAM_BODY, headers=AUTH), timeout=5)
+    assert resp.headers["X-Router-Backend"] == "local"
+    await asyncio.wait_for(read_events(resp, limit=1), timeout=5)
+    assert router.local.in_flight == 1
+    resp.close()
+    for _ in range(100):
+        if router.local.in_flight == 0:
+            break
+        await asyncio.sleep(0.01)
+    assert router.local.in_flight == 0
+    assert not gate.is_set()
+
+
+async def test_status_json(router):
+    resp = await router.client.get("/router/status")
+    assert resp.status == 200
+    s = await resp.json()
+    assert set(s) == {"remote", "local", "routing_to"}
+    assert set(s["remote"]) == {"url", "state", "last_check", "last_ok"}
+    assert set(s["local"]) == {"state", "preset", "pid", "in_flight", "idle_s", "last_error"}
+    assert s["remote"]["url"] == router.cfg.remote_url
+    assert s["local"]["preset"] == "long"
+    assert s["routing_to"] == pick_backend(router.health.state)
+    await router.set_remote(False)
+    s = await (await router.client.get("/router/status")).json()
+    assert s["remote"]["state"] == "down" and s["routing_to"] == "local"
+    await router.set_remote(True)
+    s = await (await router.client.get("/router/status")).json()
+    assert s["remote"]["state"] == "up" and s["routing_to"] == "remote"
+    assert s["remote"]["last_ok"] is not None
+
+
+async def test_health_no_key(router):
+    resp = await router.client.get("/health")
+    assert resp.status == 200
+    assert await resp.json() == {"status": "ok"}
+
+
+async def test_large_body_forwarded(router):
+    pad = "A" * (5 * 1024 * 1024)
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": pad}]}).encode()
+    resp = await router.client.post("/v1/chat/completions", data=body,
+                                    headers={**AUTH, "Content-Type": "application/json"})
+    assert resp.status == 200
+    assert resp.headers["X-Echo-Len"] == str(len(body))
+
+
+@pytest.mark.parametrize("code", [400, 401, 404])
+async def test_upstream_4xx_passed_through(router, code):
+    resp = await router.client.get("/v1/models", headers={**AUTH, "X-Fake-Status": str(code)})
+    assert resp.status == code
+    assert resp.headers["X-Router-Backend"] == "remote"
+    body = await resp.json()
+    assert body == {"error": {"message": f"fake upstream error {code}", "type": "fake",
+                              "code": code}}
+
+
+# ---- entry point -------------------------------------------------------------------
+
+import router.__main__ as entry  # noqa: E402
+from router.presets import MacPreset  # noqa: E402
+
+
+def _preset(tmp_path, model=True, mmproj=True):
+    m, mm = tmp_path / "model.gguf", tmp_path / "mmproj.gguf"
+    if model:
+        m.write_text("x")
+    if mmproj:
+        mm.write_text("x")
+    return MacPreset("long", m, mm, "gpu", 4096, "q8_0", 0)
+
+
+def _files_cfg(tmp_path, llama=True, key=True):
+    ls, kf = tmp_path / "llama-server", tmp_path / "key"
+    if llama:
+        ls.write_text("x")
+    if key:
+        kf.write_text(KEY + "\n")
+    cfg = make_cfg("")
+    return RouterConfig(**{**cfg.__dict__, "llama_server": ls, "key_file": kf,
+                           "log_dir": tmp_path / "logs"})
+
+
+@pytest.mark.parametrize("missing,name", [
+    ({"llama": False, "model": False}, "llama-server"), ({"model": False, "mmproj": False}, "model"),
+    ({"mmproj": False, "key": False}, "mmproj"), ({"key": False}, "API key")])
+def test_check_files_names_first_missing(tmp_path, missing, name):
+    p = _preset(tmp_path, model=missing.get("model", True), mmproj=missing.get("mmproj", True))
+    cfg = _files_cfg(tmp_path, llama=missing.get("llama", True), key=missing.get("key", True))
+    with pytest.raises(FileNotFoundError, match=name):
+        entry.check_files(p, cfg)
+
+
+def test_check_files_ok(tmp_path):
+    p = _preset(tmp_path)
+    assert entry.check_files(p, _files_cfg(tmp_path)) is p
+
+
+def test_main_missing_key_exits_2(tmp_path, monkeypatch, capsys):
+    cfg = _files_cfg(tmp_path, key=False)
+    monkeypatch.setattr(entry, "load_config", lambda: cfg)
+    monkeypatch.setattr(entry.web, "run_app", lambda *a, **k: pytest.fail("must not run"))
+    assert entry.main([]) == 2
+    assert str(cfg.key_file) in capsys.readouterr().err
+
+
+async def test_main_runs_app_and_cleans_up(tmp_path, monkeypatch, caplog):
+    cfg = _files_cfg(tmp_path)
+    monkeypatch.setattr(entry, "load_config", lambda: cfg)
+    ran = {}
+    monkeypatch.setattr(entry.web, "run_app", lambda app, **k: ran.update(app=app, **k))
+    assert entry.main([]) == 0
+    assert ran["host"] == "127.0.0.1" and ran["port"] == cfg.router_port
+    assert ran["handler_cancellation"] is True
+    assert "REMOTE_URL is not set" in caplog.text
+    app = ran["app"]
+    app.freeze()
+    await app.startup()  # starts the health and idle-watch tasks
+    await asyncio.sleep(0)
+    await app.cleanup()  # cancels them, closes local, health, then the session

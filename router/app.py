@@ -1,0 +1,159 @@
+"""The router: an OpenAI-compatible streaming proxy to the remote 3090 or the local server."""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import logging
+import time
+from typing import Any, AsyncIterator, Literal
+
+import aiohttp
+from aiohttp import web
+from yarl import URL
+
+from router.config import RouterConfig
+from router.health import RemoteHealth
+from router.local_server import LocalServer, LocalServerError
+
+log = logging.getLogger(__name__)
+
+CLIENT_MAX_SIZE = 256 * 1024 * 1024
+# Cancel the handler when the client disconnects, so an idle upstream wait is not held.
+SERVER_KWARGS: dict[str, Any] = {"handler_cancellation": True}
+HOP_BY_HOP = frozenset(h.lower() for h in (
+    "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
+    "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"))
+DROP_REQUEST = HOP_BY_HOP | {"host", "content-length", "authorization"}
+DROP_RESPONSE = HOP_BY_HOP
+UPSTREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_read=None, connect=10)
+
+
+def pick_backend(remote_state: str) -> Literal["remote", "local"]:
+    return "remote" if remote_state == "up" else "local"
+
+
+def error_response(status: int, code: str, message: str,
+                   headers: dict[str, str] | None = None) -> web.Response:
+    return web.json_response(
+        {"error": {"message": message, "type": "router_error", "code": code}},
+        status=status, headers=headers)
+
+
+def _drop(headers, names) -> list[tuple[str, str]]:
+    # A Connection header may list further per-hop headers.
+    extra = {t.strip().lower() for v in headers.getall("Connection", [])
+             for t in v.split(",") if t.strip()}
+    # A list of pairs keeps repeated headers.
+    return [(k, v) for k, v in headers.items()
+            if k.lower() not in names and k.lower() not in extra]
+
+
+def make_app(cfg: RouterConfig, key: str, health: RemoteHealth, local: LocalServer,
+             session: aiohttp.ClientSession | None = None) -> web.Application:
+    app = web.Application(client_max_size=CLIENT_MAX_SIZE)
+    expected = f"Bearer {key}".encode()
+    upstream_session: list[aiohttp.ClientSession] = []  # set on startup
+
+    async def session_ctx(app: web.Application) -> AsyncIterator[None]:
+        # Created inside the running loop; closed last (other cleanups run before it).
+        own = session is None
+        upstream_session.append(session or aiohttp.ClientSession(
+            timeout=UPSTREAM_TIMEOUT, auto_decompress=False))
+        yield
+        if own:
+            await upstream_session.pop().close()
+
+    app.cleanup_ctx.append(session_ctx)
+
+    async def proxy(request: web.Request) -> web.StreamResponse:
+        started = time.monotonic()
+        backend = "-"
+        status: int | str = "?"
+        try:
+            got = request.headers.get("Authorization", "").encode("utf-8", "surrogateescape")
+            if not hmac.compare_digest(got, expected):
+                status = 401
+                return error_response(401, "invalid_api_key", "Invalid or missing API key")
+            backend = pick_backend(await health.fresh_state())
+            if backend == "local":
+                try:
+                    await local.ensure_ready()  # never while holding a lease
+                except LocalServerError as e:
+                    status = 503
+                    return error_response(503, "local_unavailable", str(e),
+                                          {"X-Router-Backend": backend})
+                async with local.lease():
+                    resp = await _forward(request, local.base_url, backend)
+            else:
+                resp = await _forward(request, cfg.remote_url, backend)
+            status = resp.status
+            return resp
+        except (asyncio.CancelledError, ConnectionResetError):
+            status = "client-disconnected"
+            raise
+        finally:
+            log.info("%s %s backend=%s status=%s %.3fs", request.method, request.path,
+                     backend, status, time.monotonic() - started)
+
+    async def _forward(request: web.Request, base_url: str,
+                       backend: str) -> web.StreamResponse:
+        body = await request.read()
+        headers = _drop(request.headers, DROP_REQUEST)
+        headers.append(("Authorization", f"Bearer {key}"))
+        url = URL(base_url + request.raw_path, encoded=True)
+        try:
+            upstream = await upstream_session[0].request(
+                request.method, url, headers=headers, data=body or None,
+                allow_redirects=False, timeout=UPSTREAM_TIMEOUT)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as e:
+            log.warning("upstream %s unreachable: %r", backend, e)
+            return error_response(502, "upstream_unreachable",
+                                  f"{backend} backend unreachable: {e}",
+                                  {"X-Router-Backend": backend})
+        complete = False
+        try:
+            resp = web.StreamResponse(status=upstream.status, reason=upstream.reason)
+            for k, v in _drop(upstream.headers, DROP_RESPONSE):
+                resp.headers.add(k, v)
+            resp.headers["X-Router-Backend"] = backend
+            await resp.prepare(request)
+            while True:
+                try:
+                    chunk = await upstream.content.readany()
+                except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as e:
+                    # Upstream failed after headers were sent: no retry; cut the client off.
+                    log.warning("upstream %s failed mid-response: %r", backend, e)
+                    if request.transport is not None:
+                        request.transport.close()
+                    return resp
+                if not chunk:
+                    break
+                await resp.write(chunk)  # raises if the client has gone away
+            complete = True
+            await resp.write_eof()
+            return resp
+        finally:
+            # Closing (not releasing) an unfinished response drops the upstream
+            # connection, which cancels the generation.
+            if complete:
+                upstream.release()
+            else:
+                upstream.close()
+
+    async def health_handler(request: web.Request) -> web.Response:
+        return web.json_response({"status": "ok"})
+
+    async def status_handler(request: web.Request) -> web.Response:
+        return web.json_response({
+            "remote": {"url": cfg.remote_url, "state": health.state,
+                       "last_check": health.last_check, "last_ok": health.last_ok},
+            "local": {"state": local.state, "preset": cfg.local_preset, "pid": local.pid,
+                      "in_flight": local.in_flight, "idle_s": local.idle_s,
+                      "last_error": local.last_error},
+            "routing_to": pick_backend(health.state),
+        })
+
+    app.router.add_get("/health", health_handler)
+    app.router.add_get("/router/status", status_handler)
+    app.router.add_route("*", "/v1/{tail:.*}", proxy)
+    return app
