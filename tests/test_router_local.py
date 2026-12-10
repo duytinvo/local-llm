@@ -427,3 +427,173 @@ async def test_engine_env_read_per_start(make_strata):
 async def test_default_engine_is_llama_cpp(make):
     s = make()
     assert s._engine.name == "llama.cpp" and s._engine.is_ready is common.is_healthy
+
+
+# ---- fallback to llama.cpp ---------------------------------------------------------
+
+async def until(pred, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not pred():
+        assert time.monotonic() < deadline, "condition never became true"
+        await asyncio.sleep(0.05)
+
+
+@pytest.fixture
+async def make_pair(tmp_path):
+    """LocalServers whose primary is the fake Strata and whose fallback is the fake
+    llama-server, on the same port. cmd/env override the Strata engine's (env is then
+    merged over the FAKE_* vars, read at each start)."""
+    made: list[tuple[LocalServer, Path]] = []
+
+    def _make(ready_timeout_s: float = 5, cmd=None, env=None, **fake_env: str) -> LocalServer:
+        port = free_port()
+        run = tmp_path / f"run-{port}.json"
+        run.write_text("{}")
+        child_file = Path(fake_env.setdefault("FAKE_STRATA_CHILD_PID_FILE",
+                                              str(tmp_path / f"child-{port}.pid")))
+        strata_cmd = [sys.executable, FAKE_STRATA, "serve", "--profile", str(run),
+                      "--host", "127.0.0.1", "--port", str(port)]
+        primary = Engine("strata", cmd=cmd or (lambda: strata_cmd),
+                         env=lambda: {**fake_env, **(env() if env else {})},
+                         ready_timeout_s=ready_timeout_s, is_ready=strata.is_loaded)
+        fallback = Engine("llama.cpp", cmd=lambda: [sys.executable, FAKE, "--port", str(port)],
+                          env=lambda: dict(fake_env), ready_timeout_s=5)
+        s = LocalServer(port=port, idle_timeout_s=0.5,
+                        log_path=tmp_path / "logs" / "local-server.log",
+                        pid_path=tmp_path / "local-server.pid", stop_grace_s=1,
+                        engine=primary, fallback=fallback)
+        made.append((s, child_file))
+        return s
+
+    yield _make
+    for s, child_file in made:
+        await s.close()
+        assert strata_pids(s.port) == [] and fake_pids(s.port) == []
+        child = _child_pid(child_file)
+        assert child is None or not _alive(child), f"fake strata child {child} left running"
+
+
+async def test_crash_at_start_falls_back(make_pair):
+    s = make_pair(FAKE_STRATA_MODE="crash")
+    assert await s.ensure_ready() is True
+    st = s.engine_status
+    assert st["configured"] == "strata" and st["in_use"] == "llama.cpp"
+    assert st["fallback_reason"].startswith("strata: ")
+    assert "exited during load" in st["fallback_reason"]
+    assert "engine failed to load" in st["fallback_reason"]  # Strata's log tail
+    assert s.last_error is None and fake_pids(s.port) == [s.pid] and strata_pids(s.port) == []
+
+
+async def test_ready_timeout_falls_back(make_pair):
+    s = make_pair(FAKE_STRATA_MODE="never", ready_timeout_s=1)
+    assert await s.ensure_ready() is True
+    assert s.engine_status["in_use"] == "llama.cpp"
+    assert "not ready after 1s" in s.engine_status["fallback_reason"]
+    assert strata_pids(s.port) == [] and len(fake_pids(s.port)) == 1
+
+
+async def test_fallback_serves_concurrent_waiters_once(make_pair):     # Review Focus 1
+    s = make_pair(FAKE_STRATA_MODE="crash")
+    r = await asyncio.gather(*(s.ensure_ready() for _ in range(3)))
+    assert r == [True, True, True] and len(fake_pids(s.port)) == 1
+    assert s.engine_status["in_use"] == "llama.cpp"
+
+
+async def test_exit_after_ready_switches_for_next_start(make_pair):
+    s = make_pair(FAKE_STRATA_MODE="die_after", FAKE_STRATA_DIE_S="0.5")
+    await s.ensure_ready()
+    assert s.engine_status["in_use"] == "strata"
+    await until(lambda: s.state == "stopped")
+    st = s.engine_status
+    assert st["in_use"] == "llama.cpp"
+    assert st["fallback_reason"].startswith("strata: exited unexpectedly (exit code 1)\n")
+    assert "fake strata: crashing" in st["fallback_reason"]
+    assert strata_pids(s.port) == []
+    await s.ensure_ready()
+    assert s.engine_status["in_use"] == "llama.cpp" and fake_pids(s.port) == [s.pid]
+
+
+async def test_requested_stop_does_not_switch(make_pair):
+    s = make_pair(); await s.ensure_ready(); await s.request_stop()
+    assert s.engine_status == {"configured": "strata", "in_use": "strata",
+                               "fallback_reason": None}
+    await s.ensure_ready()
+    assert strata_pids(s.port) == [s.pid]
+
+
+async def test_idle_restart_stays_on_fallback(make_pair):
+    s = make_pair(FAKE_STRATA_MODE="crash")
+    await s.ensure_ready()
+    watcher = asyncio.create_task(s.idle_watch())
+    try:
+        await until(lambda: s.state == "stopped")
+    finally:
+        watcher.cancel()
+    assert fake_pids(s.port) == []
+    await s.ensure_ready()
+    assert s.engine_status["in_use"] == "llama.cpp"
+    assert fake_pids(s.port) == [s.pid] and strata_pids(s.port) == []
+
+
+async def test_port_in_use_does_not_switch(make_pair):
+    s = make_pair()
+    srv = start_health_server(s.port)
+    try:
+        with pytest.raises(LocalServerError, match="already in use") as ei:
+            await s.ensure_ready()
+    finally:
+        srv.shutdown(); srv.server_close()
+    assert type(ei.value) is LocalServerError
+    assert s.engine_status["in_use"] == "strata" and s.engine_status["fallback_reason"] is None
+
+
+async def test_both_fail_names_both(make_pair):
+    s = make_pair(FAKE_STRATA_MODE="crash", FAKE_OOM="1")
+    with pytest.raises(LocalServerError) as ei: await s.ensure_ready()
+    msg = str(ei.value)
+    assert type(ei.value) is LocalServerError
+    assert "strata" in msg and "engine failed to load" in msg   # the Strata cause
+    assert "llama.cpp" in msg and "out of memory" in msg        # the llama.cpp cause
+    assert s.last_error == msg and s.state == "stopped"
+    assert s.engine_status["in_use"] == "llama.cpp"             # sticky
+    # The next start tries llama.cpp only (fake llama still fails: no Strata again).
+    with pytest.raises(LocalServerError, match="out of memory") as ei2: await s.ensure_ready()
+    assert "engine failed to load" not in str(ei2.value)
+
+
+async def test_missing_profile_path_falls_back(make_pair, tmp_path):   # Review Focus 4
+    model = tmp_path / "models" / "trunk40.gguf"
+
+    def strata_cmd() -> list[str]:  # what the real Strata engine's cmd does on a bad profile
+        if not model.exists():
+            raise EngineError(f"Strata profile path does not exist: {model}")
+        return ["true"]
+
+    s = make_pair(cmd=strata_cmd)
+    assert await s.ensure_ready() is True
+    st = s.engine_status
+    assert st["in_use"] == "llama.cpp" and str(model) in st["fallback_reason"]
+    assert fake_pids(s.port) == [s.pid]
+
+
+async def test_key_read_per_start_and_missing_key_not_counted(make_pair, tmp_path):   # Review Focus 5
+    key_file, seen = tmp_path / "key", tmp_path / "strata-env"
+    s = make_pair(env=lambda: strata.strata_env(key_file), FAKE_STRATA_ENV_FILE=str(seen))
+    with pytest.raises(LocalServerError, match="API key file not found") as ei:
+        await s.ensure_ready()
+    assert type(ei.value) is LocalServerError
+    assert s.engine_status["in_use"] == "strata" and s.engine_status["fallback_reason"] is None
+    key_file.write_text("sk-first\n")
+    await s.ensure_ready()
+    assert s.engine_status["in_use"] == "strata" and seen.read_text() == "sk-first"
+    await s.request_stop()
+    key_file.write_text("sk-second\n")
+    await s.ensure_ready()
+    assert strata_pids(s.port) == [s.pid] and seen.read_text() == "sk-second"
+
+
+async def test_no_fallback_configured_raises_as_before(make_strata):
+    s = make_strata(FAKE_STRATA_MODE="crash")
+    with pytest.raises(EngineError, match="exited during load"): await s.ensure_ready()
+    assert s.engine_status == {"configured": "strata", "in_use": "strata",
+                               "fallback_reason": None}

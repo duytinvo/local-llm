@@ -52,8 +52,13 @@ class LocalServer:
         env: dict[str, str] | None = None,
         drain_timeout_s: float | None = None,
         engine: Engine | None = None,
+        fallback: Engine | None = None,
     ) -> None:
         """Give either engine, or cmd_factory/ready_timeout_s/env for llama.cpp.
+
+        fallback: the engine to switch to, once and for this object's lifetime, when
+        the engine fails in a way that counts (EngineError at start, or an exit on its
+        own after it became ready).
 
         drain_timeout_s: how long a requested stop waits for in-flight requests
         before terminating anyway (None: no limit). A hung llama-server would
@@ -67,6 +72,9 @@ class LocalServer:
             engine = Engine("llama.cpp", lambda: self.cmd_factory(), lambda: dict(self.env),
                             *(() if ready_timeout_s is None else (ready_timeout_s,)))
         self._engine: Engine = engine
+        self._configured = engine.name
+        self._fallback = fallback
+        self._fallback_reason: str | None = None  # set once: the switch is one-way
         self.cmd_factory = cmd_factory
         self.port = port
         self.idle_timeout_s = idle_timeout_s
@@ -115,6 +123,11 @@ class LocalServer:
     @property
     def last_error(self) -> str | None:
         return self._last_error
+
+    @property
+    def engine_status(self) -> dict:
+        return {"configured": self._configured, "in_use": self._engine.name,
+                "fallback_reason": self._fallback_reason}
 
     @property
     def ready_timeout_s(self) -> float:
@@ -247,8 +260,36 @@ class LocalServer:
     # ---- internals ------------------------------------------------------------
 
     async def _start(self) -> None:
+        """One single-flight start: the engine in use, then (once) the fallback, so all
+        waiters of this start are served by whichever comes up."""
+        try:
+            try:
+                await self._launch(self._engine)
+            except EngineError as e:
+                if not self._switch_to_fallback(str(e)):
+                    raise
+                try:
+                    await self._launch(self._engine)
+                except LocalServerError as e2:
+                    self._last_error = (f"{self._fallback_reason}\n"
+                                        f"fallback {self._engine.name} also failed: {e2}")
+                    raise LocalServerError(self._last_error) from e2
+        finally:
+            self._start_task = None
+
+    def _switch_to_fallback(self, reason: str) -> bool:
+        """Switch the engine in use to the fallback (once). False if none is left."""
+        if self._fallback is None or self._fallback_reason is not None:
+            return False
+        self._fallback_reason = f"{self._engine.name}: {reason}"
+        log.warning("local engine %s failed; falling back to %s: %s",
+                    self._engine.name, self._fallback.name, self._fallback_reason)
+        self._engine = self._fallback
+        return True
+
+    async def _launch(self, engine: Engine) -> None:
+        """Start `engine` and wait until ready; on failure leave nothing running."""
         self._state = "starting"
-        engine = self._engine
         proc: asyncio.subprocess.Process | None = None
         try:
             try:
@@ -298,8 +339,6 @@ class LocalServer:
             self._last_error = None
             self._last_used = time.monotonic()
             self._watch_task = asyncio.create_task(self._watch(proc, engine))
-        finally:
-            self._start_task = None
 
     async def _wait_healthy(self, proc: asyncio.subprocess.Process, engine: Engine) -> None:
         loop = asyncio.get_running_loop()
@@ -327,9 +366,12 @@ class LocalServer:
             self._proc = None
             self._state = "stopped"
             self.pid_path.unlink(missing_ok=True)
+            tail = self._log_tail()
             self._last_error = (f"local server ({engine.name}) exited unexpectedly "
-                                f"(exit code {rc})\n{self._log_tail()}")
+                                f"(exit code {rc})\n{tail}")
             log.warning("%s", self._last_error)
+            if not self._closed:  # the next start uses the fallback
+                self._switch_to_fallback(f"exited unexpectedly (exit code {rc})\n{tail}")
 
     async def _drain(self) -> None:
         while self._in_flight > 0:

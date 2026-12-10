@@ -6,7 +6,8 @@ Env: FAKE_STRATA_LOAD_S (seconds /health reports {"loaded": false}, default 0.3)
      FAKE_STRATA_MODE: ok (default) | crash (exit 1 before serving) |
                        never (never loaded) | die_after (exit 1 FAKE_STRATA_DIE_S s after loaded),
      FAKE_STRATA_STUBBORN_CHILD=1 (the child ignores SIGTERM),
-     FAKE_STRATA_CHILD_PID_FILE (write the child's pid there).
+     FAKE_STRATA_CHILD_PID_FILE (write the child's pid there),
+     FAKE_STRATA_ENV_FILE (write STRATA_API_KEY's value there; test-only, under tmp_path).
 Spawns one child that sleeps in the same process group, like an engine worker.
 SIGTERM -> exit 0; the child is left to the router's group kill.
 """
@@ -36,6 +37,11 @@ def main():
     if pid_file:
         with open(pid_file, "w") as f:
             f.write(f"{child.pid}\n")
+
+    env_file = os.environ.get("FAKE_STRATA_ENV_FILE")
+    if env_file:
+        with open(env_file, "w") as f:
+            f.write(os.environ.get("STRATA_API_KEY", ""))
 
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     print("fake strata: loading", flush=True)
