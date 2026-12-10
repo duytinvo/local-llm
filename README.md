@@ -121,7 +121,7 @@ recommendation: `docs/strata-eval.md`; generated summary: `bench/results/strata-
 | ~97K-token doc at 128K (`long`): time to first token | 55.2 s | 24.0 s | 0.43× |
 | quality (35 scored prompts) | 94.3% | 94.3% | same |
 
-Tool calls, streaming and vision (on the CPU) pass. Peak VRAM 23.6 GB at 128K, and Strata
+Tool calls, streaming and vision (on the CPU) pass. Peak VRAM 23,597 MiB (about 23 GiB) at 128K, and Strata
 itself never swapped. Single runs vary by about ±10%. Strata's pack stores 272 small tensors
 as BF16 instead of the GGUF's types (experts, attention, embedding and head are unchanged);
 the spec accepts these as matched.
