@@ -1,5 +1,11 @@
+import http.server
 import os
+import signal
+import socket
 import subprocess
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -90,3 +96,204 @@ def test_missing_preset_key_fails(presets):
     r = run(["fast", "--dry-run"], presets)
     assert r.returncode == 2
     assert "FAST_MTP_N not set" in r.stderr
+
+
+def test_unknown_option_fails(presets):
+    r = run(["fast", "--dryrun"], presets)
+    assert r.returncode == 2
+    assert "unknown option" in r.stderr
+
+
+@pytest.mark.parametrize("bad", ["08", "x", "-1"])
+def test_non_integer_override_fails(presets, bad):
+    r = run(["long", "--dry-run"], presets, MTP_N_OVERRIDE=bad)
+    assert r.returncode == 2
+    assert "MTP_N must be a non-negative integer" in r.stderr
+
+
+def test_missing_model_var_fails(presets):
+    presets.write_text("\n".join(l for l in presets.read_text().splitlines() if not l.startswith("MODEL=")))
+    r = run(["fast", "--dry-run"], presets)
+    assert r.returncode == 2
+    assert "MODEL not set" in r.stderr
+
+
+# --- live tests against tests/fake_llama_server.py (no GPU) ---
+FAKE = ROOT / "tests" / "fake_llama_server.py"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def health_ok(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def port_free(port, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with socket.socket() as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.fixture
+def live(presets, tmp_path):
+    """Start serve.sh against the fake server; yields a handle, always cleans up."""
+    key = tmp_path / "key"
+    key.write_text("sk-test\n")
+    port = free_port()
+    procs = []
+
+    def start(preset="fast", new_session=False, **env):
+        out = open(tmp_path / f"serve{len(procs)}.out", "w+")
+        err = open(tmp_path / f"serve{len(procs)}.err", "w+")
+        e = {
+            **os.environ,
+            "PRESETS_FILE": str(presets),
+            "LLAMA_SERVER": str(FAKE),
+            "LLM_KEY_FILE": str(key),
+            "LLM_PORT": str(port),
+            "TMPDIR": str(tmp_path),
+            **env,
+        }
+        p = subprocess.Popen(
+            [str(SERVE), preset], stdout=out, stderr=err, env=e,
+            start_new_session=new_session,
+        )
+        p.out, p.err, p.new_session = out, err, new_session
+        procs.append(p)
+        return p
+
+    def read(f):
+        f.flush()
+        f.seek(0)
+        return f.read()
+
+    def wait_ready(p, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if "ready on" in read(p.out):
+                return
+            if p.poll() is not None:
+                break
+            time.sleep(0.1)
+        pytest.fail(f"serve.sh not ready (rc={p.poll()}):\n{read(p.out)}\n{read(p.err)}")
+
+    class H:
+        pass
+
+    h = H()
+    h.port, h.tmp, h.start, h.wait_ready, h.read = port, tmp_path, start, wait_ready, read
+    try:
+        yield h
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                try:
+                    if p.new_session:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    else:
+                        p.kill()
+                except ProcessLookupError:
+                    pass
+                p.wait(timeout=5)
+            p.out.close()
+            p.err.close()
+        # reap any fake server still holding the port
+        if not port_free(port, timeout=0.5):
+            subprocess.run(["pkill", "-KILL", "-f", f"{FAKE} .*--port {port}( |$)"])
+
+
+def leftover_logs(tmp_path):
+    return list(tmp_path.glob("llm-serve.*"))
+
+
+def test_sigterm_after_ready(live):
+    p = live.start()
+    live.wait_ready(p)
+    assert health_ok(live.port)
+    assert len(leftover_logs(live.tmp)) == 1
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=10) == 143, live.read(p.err)
+    assert port_free(live.port)
+    assert not health_ok(live.port)
+    assert leftover_logs(live.tmp) == []
+    # tee was drained: the server's shutdown lines made it to stdout
+    assert "fake llama-server: bye" in live.read(p.out)
+
+
+def test_killpg_after_ready(live):
+    p = live.start(new_session=True)
+    live.wait_ready(p)
+    os.killpg(p.pid, signal.SIGTERM)
+    assert p.wait(timeout=10) == 143, live.read(p.err)
+    assert port_free(live.port)
+    assert leftover_logs(live.tmp) == []
+
+
+def test_sigint_after_ready(live):
+    p = live.start()
+    live.wait_ready(p)
+    p.send_signal(signal.SIGINT)
+    assert p.wait(timeout=10) == 130, live.read(p.err)
+    assert port_free(live.port)
+    assert leftover_logs(live.tmp) == []
+
+
+def test_oom_hint(live):
+    p = live.start(FAKE_OOM="1")
+    rc = p.wait(timeout=10)
+    err = live.read(p.err)
+    assert rc != 0
+    assert "CUDA out of memory" in err
+    assert "exited during load" in err
+    assert leftover_logs(live.tmp) == []
+
+
+def test_port_already_serving(live):
+    class Health(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", live.port), Health)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        p = live.start()
+        assert p.wait(timeout=10) == 2
+        assert "already serving" in live.read(p.err)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert leftover_logs(live.tmp) == []
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_sigterm_during_load(live, group):
+    p = live.start(new_session=group, FAKE_LOAD_DELAY="30")
+    deadline = time.monotonic() + 10
+    while "loading model" not in live.read(p.out) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    time.sleep(0.3)
+    if group:
+        os.killpg(p.pid, signal.SIGTERM)
+    else:
+        p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=10) == 143, live.read(p.err)
+    assert port_free(live.port)
+    assert leftover_logs(live.tmp) == []

@@ -16,7 +16,12 @@ die() { echo "[serve] error: $*" >&2; exit 2; }
 
 PRESET="${1:-}"
 DRY_RUN=0
-[[ "${2:-}" == "--dry-run" ]] && DRY_RUN=1
+(($# <= 2)) || die "too many arguments (usage: serve.sh <fast|long|max> [--dry-run])"
+case "${2:-}" in
+  "") ;;
+  --dry-run) DRY_RUN=1 ;;
+  *) die "unknown option '$2' (expected --dry-run)" ;;
+esac
 case "$PRESET" in
   fast|long|max) ;;
   *) die "unknown preset '$PRESET' (expected fast|long|max)" ;;
@@ -38,9 +43,11 @@ N_CPU_MOE="${N_CPU_MOE_OVERRIDE:-$(get N_CPU_MOE)}"
 MTP_N="${MTP_N_OVERRIDE:-$(get MTP_N)}"
 MOE_CACHE_MIB="${MOE_CACHE_MIB_OVERRIDE:-$(get MOE_CACHE_MIB)}"
 for v in CTX N_CPU_MOE MTP_N MOE_CACHE_MIB; do
-  [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v must be a non-negative integer, got '${!v}'"
+  [[ "${!v}" =~ ^(0|[1-9][0-9]*)$ ]] || die "$v must be a non-negative integer, got '${!v}'"
 done
 
+[[ -n "${MODEL:-}" ]] || die "MODEL not set in $PRESETS_FILE"
+[[ -n "${MMPROJ:-}" ]] || die "MMPROJ not set in $PRESETS_FILE"
 [[ "$MODEL" == /* ]] || MODEL="$ROOT/$MODEL"
 [[ "$MMPROJ" == /* ]] || MMPROJ="$ROOT/$MMPROJ"
 [[ -f "$MODEL" ]] || die "model file not found: $MODEL (run scripts/download.sh)"
@@ -69,11 +76,46 @@ fi
 [[ -x "$LLAMA_SERVER" ]] || die "llama-server not found: $LLAMA_SERVER (run scripts/setup.sh)"
 [[ -s "$KEY_FILE" ]] || die "API key not found: $KEY_FILE (run scripts/setup.sh)"
 
+if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/health"; then
+  die "port $PORT already serving (stop the llm service first)"
+fi
+
+LOG=""
+PID=""
+TEE=""
+trap 'rm -f "$LOG"' EXIT
+
+# On TERM/INT: stop llama-server, let tee drain, exit 128+signo.
+# (systemd/killpg may already have signalled llama-server; a second TERM
+# just makes it exit immediately, which still frees the port.)
+on_signal() {
+  local code=$1
+  trap '' TERM INT
+  if [[ -n "$PID" ]]; then
+    kill -TERM "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+  fi
+  if [[ -n "$TEE" ]]; then wait "$TEE" 2>/dev/null || true; fi
+  exit "$code"
+}
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+
 LOG="$(mktemp -t llm-serve.XXXXXX)"
 echo "[serve] preset=$PRESET ctx=$CTX kv=$KV n_cpu_moe=$N_CPU_MOE mtp=$MTP_N moe_cache=$MOE_CACHE_MIB log=$LOG"
-"$LLAMA_SERVER" "${ARGS[@]}" > >(tee "$LOG") 2>&1 &
+exec {OUT}> >(tee "$LOG")
+TEE=$!
+"$LLAMA_SERVER" "${ARGS[@]}" >&"$OUT" 2>&1 {OUT}>&- &
 PID=$!
-trap 'kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; rm -f "$LOG"; exit 143' TERM INT
+exec {OUT}>&-
+
+# Reap llama-server, then tee (so $LOG is complete); sets rc.
+reap() {
+  set +e
+  wait "$PID"; rc=$?
+  wait "$TEE"
+  set -e
+}
 
 oom_hint() {
   if grep -qiE "out of memory|cudaMalloc failed|failed to allocate" "$LOG"; then
@@ -84,12 +126,12 @@ oom_hint() {
 
 for ((i = 0; i < READY_TIMEOUT; i++)); do
   if ! kill -0 "$PID" 2>/dev/null; then
-    set +e; wait "$PID"; rc=$?; set -e
+    reap
     oom_hint
     echo "[serve] llama-server exited during load (rc=$rc)" >&2
     exit "$rc"
   fi
-  if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null; then
+  if curl -sf --max-time 2 "http://127.0.0.1:$PORT/health" >/dev/null; then
     echo "[serve] ready on http://127.0.0.1:$PORT/v1"
     break
   fi
@@ -97,10 +139,11 @@ for ((i = 0; i < READY_TIMEOUT; i++)); do
 done
 if ((i >= READY_TIMEOUT)); then
   echo "[serve] not ready after ${READY_TIMEOUT}s, stopping" >&2
-  kill "$PID"; wait "$PID" || true
+  kill "$PID" 2>/dev/null || true
+  reap
   exit 1
 fi
 
-set +e; wait "$PID"; rc=$?; set -e
+reap
 oom_hint
 exit "$rc"
