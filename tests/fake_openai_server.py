@@ -9,6 +9,8 @@ Knobs live in the mutable dict app["cfg"] (tests may change them while the serve
   chunks, delay      number of SSE data events and the pause before each
   drop_after         close the connection after this many events (no [DONE])
   gate               asyncio.Event | None: after the first event, wait for it to be set
+  usage              emit a final usage chunk when the request sets
+                     stream_options.include_usage (default True)
   hold               asyncio.Event | None: before answering anything, wait for it to be set
                      (a backend that has gone silent)
 A request header "X-Fake-Status: <code>" makes any endpoint answer <code> with a JSON
@@ -35,10 +37,10 @@ def _echo(request: web.Request, body: bytes) -> dict[str, str]:
 
 
 def make_fake_app(chunks: int = 5, delay: float = 0.05,
-                  drop_after: int | None = None) -> web.Application:
+                  drop_after: int | None = None, usage: bool = True) -> web.Application:
     app = web.Application(client_max_size=512 * 1024 * 1024)
     cfg = {"chunks": chunks, "delay": delay, "drop_after": drop_after, "gate": None,
-           "hold": None}
+           "hold": None, "usage": usage}
     hits: list[str] = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # plain string keys are part of the interface
@@ -74,9 +76,11 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
     async def chat(request: web.Request) -> web.StreamResponse:
         body = request[BODY]
         try:
-            stream = bool(json.loads(body or b"{}").get("stream"))
+            req = json.loads(body or b"{}")
+            stream = bool(req.get("stream"))
+            want_usage = bool((req.get("stream_options") or {}).get("include_usage"))
         except (ValueError, AttributeError):
-            stream = False
+            stream, want_usage = False, False
         if not stream:
             return web.json_response(
                 {"id": "fake", "object": "chat.completion",
@@ -96,6 +100,11 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
             await asyncio.sleep(cfg["delay"])
             event = {"id": "fake", "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": {"content": f"tok{i}"}}]}
+            await resp.write(f"data: {json.dumps(event)}\n\n".encode())
+        if want_usage and cfg["usage"]:
+            event = {"id": "fake", "object": "chat.completion.chunk", "choices": [],
+                     "usage": {"prompt_tokens": 7, "completion_tokens": cfg["chunks"],
+                               "total_tokens": 7 + cfg["chunks"]}}
             await resp.write(f"data: {json.dumps(event)}\n\n".encode())
         await resp.write(b"data: [DONE]\n\n")
         await resp.write_eof()
