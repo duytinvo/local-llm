@@ -89,7 +89,11 @@ class RemoteHealth:
                 timeout=aiohttp.ClientTimeout(total=self.timeout_s))
         try:
             async with self._session.get(f"{self.base_url}/health") as resp:
-                body = await resp.content.read(65536)
+                body = b""
+                async for chunk in resp.content.iter_chunked(8192):
+                    body += chunk
+                    if len(body) > 65536:  # not a health body; treat as down
+                        return False
                 return probe_ok(resp.status, body)
         except Exception:
             return False
