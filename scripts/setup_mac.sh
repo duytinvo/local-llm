@@ -124,7 +124,8 @@ if [ "$STRATA_OK" = 1 ]; then
   if ! "$PY" -m router.strata fetch-mmproj "$MODEL_DIR"; then
     todo "fetch Strata's picture reader: $PY -m router.strata fetch-mmproj $MODEL_DIR"
   fi
-  if ! "$PY" -m router.strata check >/dev/null 2>&1; then
+  if ! STRATA_WHY="$("$PY" -m router.strata check 2>&1)"; then
+    say "Strata profile: $STRATA_WHY"
     say "preparing the Strata profile (a short launch, then stop)"
     STRATA_MODEL="$(printf '%s' "$QUANT" | tr '[:upper:]' '[:lower:]')"
     if MAX_CTX="$("$PY" -c 'from router.presets import load_preset, ROOT; print(load_preset(ROOT / "config" / "presets.mac.env", "max").ctx)')" \

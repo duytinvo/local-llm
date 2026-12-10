@@ -202,7 +202,7 @@ def fetch_mmproj(model_dir: Path) -> int:
     if target.exists():
         problem = _mmproj_problem(target)
         if problem:
-            print(problem, file=sys.stderr)
+            print(f"{problem}; delete it to re-download: rm '{target}'", file=sys.stderr)
             return 1
         print(f"{target} is already present")
         return 0
@@ -213,7 +213,8 @@ def fetch_mmproj(model_dir: Path) -> int:
     hf_hub_download(repo_id=MMPROJ_REPO, filename=name, local_dir=str(model_dir))
     problem = _mmproj_problem(target)
     if problem:
-        print(problem, file=sys.stderr)
+        target.unlink(missing_ok=True)  # so the next run downloads again
+        print(f"{problem}; removed it, run again to retry", file=sys.stderr)
         return 1
     print(f"fetched {target}")
     return 0

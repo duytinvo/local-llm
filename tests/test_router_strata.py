@@ -295,6 +295,24 @@ def test_fetch_mmproj_downloads_then_verifies(tmp_path, monkeypatch):
         calls.append((repo_id, filename))
         (Path(local_dir) / filename).write_bytes(b"tiny mmproj")
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake)
+    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising=False)
     assert strata._main(["fetch-mmproj", str(d)]) == 0
     assert calls == [("unsloth/Qwen4-35B-A3B-GGUF", "mmproj-BF16.gguf")]
     assert os.environ["HF_HUB_DISABLE_XET"] == "1"
+
+
+def test_fetch_mmproj_removes_bad_download(tmp_path, monkeypatch, capsys):
+    import huggingface_hub
+    d = _mmproj_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download",
+                        lambda repo_id, filename, local_dir: (Path(local_dir) / filename).write_bytes(b"bad"))
+    assert strata._main(["fetch-mmproj", str(d)]) == 1
+    assert not (d / "mmproj-BF16.gguf").exists()
+
+
+def test_fetch_mmproj_bad_existing_file_names_path(tmp_path, monkeypatch, capsys):
+    d = _mmproj_fixture(tmp_path, monkeypatch)
+    (d / "mmproj-BF16.gguf").write_bytes(b"x")
+    _no_download(monkeypatch)
+    assert strata._main(["fetch-mmproj", str(d)]) == 1
+    assert f"rm '{d / 'mmproj-BF16.gguf'}'" in capsys.readouterr().err
