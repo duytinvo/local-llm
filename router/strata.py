@@ -20,8 +20,9 @@ class ProfileError(ValueError):
 
 def installed_version(strata_bin: Path) -> str | None:
     p = Path(strata_bin).resolve()
-    if p.name == "strata" and p.parent.name == "bin" and p.parents[2].name == "terminal":
-        return p.parents[1].name
+    parts = p.parts
+    if len(parts) >= 4 and parts[-1] == "strata" and parts[-2] == "bin" and parts[-4] == "terminal":
+        return parts[-3]
     return None
 
 
@@ -72,6 +73,16 @@ def _write_private(path: Path, text: str, mode: int = 0o600) -> None:
             os.close(fd)
 
 
+def _replace_private(path: Path, text: str, mode: int) -> None:
+    """Write text to a temp file beside path (created with mode), then rename over it."""
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    try:
+        _write_private(tmp, text, mode)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def generate_profile(src: Path, dest: Path, version: str) -> dict:
     try:
         cfg = json.loads(Path(src).read_text())
@@ -96,7 +107,7 @@ def scrub_launch_keys(state_dir: Path) -> list[Path]:
         if not cfg.get("api_key"):
             continue
         del cfg["api_key"]
-        _write_private(p, json.dumps(cfg, indent=2) + "\n", p.stat().st_mode & 0o777)
+        _replace_private(p, json.dumps(cfg, indent=2) + "\n", p.stat().st_mode & 0o777)
         changed.append(p)
     return changed
 

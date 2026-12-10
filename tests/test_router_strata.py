@@ -108,6 +108,18 @@ def test_installed_version_follows_symlinks(fake_install):
     assert installed_version(Path("/nonexistent/strata")) is None
 
 
+def test_installed_version_short_or_unversioned_path_is_none(tmp_path):
+    real = tmp_path / "bin"
+    real.mkdir()
+    (real / "strata").write_text("x")
+    link = tmp_path / "link"
+    link.symlink_to(real / "strata")
+    assert installed_version(link) is None
+    assert installed_version(real / "strata") is None
+    assert installed_version(Path("/bin/strata")) is None
+    assert installed_version(Path("/strata")) is None
+
+
 def test_profile_problem_cases(tmp_path, fake_install, launch_cfg):
     binp = fake_install / "bin/strata"
     prof = tmp_path / "strata.mac.json"
@@ -140,6 +152,7 @@ def test_scrub_launch_keys(state_dir, model_dir, tmp_path):
     assert all(p.stat().st_mode & 0o777 == 0o644 for p in changed)
     assert [p.name for p in changed] == ["a.json"]
     assert scrub_launch_keys(state_dir) == []
+    assert sorted(p.name for p in state_dir.iterdir()) == ["a.json", "empty.json"]
 
 
 def test_cli_generate_and_scrub(launch_cfg, model_dir, tmp_path, fake_install):
