@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from bench.quality_prompts import PROMPTS, QualityPrompt
@@ -54,8 +55,25 @@ def _norm(s: str | None) -> str:
 
 
 def _limit_resources() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (CODE_MEM_BYTES, CODE_MEM_BYTES))
+    # macOS refuses to lower RLIMIT_AS (ValueError); _score_code's memory watchdog
+    # enforces CODE_MEM_BYTES there instead.
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (CODE_MEM_BYTES, CODE_MEM_BYTES))
+    except (ValueError, OSError):
+        pass
     resource.setrlimit(resource.RLIMIT_CPU, (CODE_TIMEOUT_S, CODE_TIMEOUT_S))
+
+
+def _group_rss_bytes(pgid: int) -> int:
+    """Resident memory of every process in group pgid (0 when the group is gone)."""
+    out = subprocess.run(["ps", "-A", "-o", "pgid=,rss="], capture_output=True,
+                         text=True).stdout
+    total_kib = 0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == str(pgid):
+            total_kib += int(parts[1])
+    return total_kib * 1024
 
 
 def _score_code(p: QualityPrompt, content: str) -> bool:
@@ -68,12 +86,17 @@ def _score_code(p: QualityPrompt, content: str) -> bool:
             [sys.executable, "-I", "main.py"], cwd=tmp, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             env={"PATH": os.environ.get("PATH", "")}, preexec_fn=_limit_resources)
+        # Wait out the run, killing it on timeout or once the group's resident memory
+        # passes CODE_MEM_BYTES (the only memory limit where RLIMIT_AS is unsupported).
+        deadline = time.monotonic() + CODE_TIMEOUT_S
         try:
-            proc.wait(timeout=CODE_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            return False
+            while proc.poll() is None:
+                if (time.monotonic() >= deadline
+                        or _group_rss_bytes(proc.pid) > CODE_MEM_BYTES):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                    return False
+                time.sleep(0.05)
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # reap stray children
