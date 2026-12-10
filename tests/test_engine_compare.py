@@ -102,10 +102,11 @@ def test_modelfile_text():
                     "PARAMETER temperature 0\n")
 
 
-def test_ollama_env_placeholders():
+def test_ollama_env_pinned():
     from common import parse_env
     env = parse_env((ROOT / "config" / "ollama.env").read_text())
-    assert env["OLLAMA_VERSION"] == "" and env["OLLAMA_SHA256"] == ""
+    assert env["OLLAMA_VERSION"] and len(env["OLLAMA_SHA256"]) == 64
+    assert env["OLLAMA_ARCHIVE"].startswith("ollama-linux-amd64.")
     assert env["OLLAMA_DIR"] == "~/.local/ollama-<ver>"
     assert env["OLLAMA_MODEL_FILE"] == "models/ollama/Qwen4-35B-A3B-UD-IQ4_XS.gguf"
 
