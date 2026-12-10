@@ -107,3 +107,21 @@ def test_committed_files_load(tmp_path):
     assert c.remote_url == "" and c.local_preset == "max"
     p = load_preset(c.presets_file, c.local_preset)
     assert p.ctx == 196608
+
+
+def test_engine_defaults(tmp_path):
+    cfg = load_config(env_file=tmp_path / "none", local_file=tmp_path / "none2", environ={})
+    assert cfg.local_engine == "strata"
+    assert cfg.strata_bin == Path.home() / ".local/bin/strata"
+    assert cfg.strata_profile.name == "strata.mac.json"
+    assert cfg.strata_ready_timeout_s == 300.0
+
+
+def test_engine_from_env_and_unknown_rejected(tmp_path):
+    env = {"LOCAL_ENGINE": "llama.cpp", "STRATA_BIN": "/x/strata",
+           "STRATA_PROFILE": "/x/p.json", "STRATA_READY_TIMEOUT_S": "60"}
+    cfg = load_config(env_file=tmp_path / "n", local_file=tmp_path / "n2", environ=env)
+    assert (cfg.local_engine, cfg.strata_bin, cfg.strata_profile, cfg.strata_ready_timeout_s) == \
+        ("llama.cpp", Path("/x/strata"), Path("/x/p.json"), 60.0)
+    with pytest.raises(ValueError, match="LOCAL_ENGINE"):
+        load_config(env_file=tmp_path / "n", local_file=tmp_path / "n2", environ={"LOCAL_ENGINE": "vllm"})

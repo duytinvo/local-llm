@@ -8,3 +8,4 @@ config/router.local.env
 config/client.*.env
 # Strata (sub-project evaluation): prepared packs it writes beside the model folder
 packs/
+config/strata.mac.json
