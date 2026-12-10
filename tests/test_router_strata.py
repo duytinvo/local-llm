@@ -227,3 +227,27 @@ def test_is_loaded_false_when_nothing_listens():
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     assert strata.is_loaded(f"http://127.0.0.1:{port}") is False
+
+
+def test_is_loaded_false_on_truncated_health_body():
+    # A server dying mid-response: Content-Length larger than the body, then close.
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b'{"loaded": tr')
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert strata.is_loaded(f"http://127.0.0.1:{srv.server_address[1]}") is False
+    finally:
+        srv.shutdown(); srv.server_close()

@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -172,7 +171,7 @@ def is_loaded(base_url: str) -> bool:
     try:
         with urllib.request.urlopen(f"{base_url}/health", timeout=2) as r:
             return r.status == 200 and json.loads(r.read()).get("loaded") is True
-    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+    except Exception:  # any failure (refused, truncated, bad status, bad JSON): not ready
         return False
 
 
