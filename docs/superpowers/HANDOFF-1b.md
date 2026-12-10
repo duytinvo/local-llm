@@ -56,8 +56,10 @@ Written 2026-12-09 on the Linux/3090 machine, for a fresh session on the MacBook
 - The Qwen4 llama.cpp flags (`--spec-type draft-mtp`, `-ot`, `--load-mode none`, `--lazy-mode off`,
   `--moe-cache-mib`, `--reasoning`) need a very recent llama.cpp. Verify them with
   `scripts/check_flags.sh`; it honours `LLAMA_SERVER=/path/to/llama-server`.
+  (llama.cpp removed `--no-mmap` in Dec 2026, #28334; `--load-mode none` (`-lm none`) replaces it, and the new `--lazy-mode` defaults to streaming >4 GiB per-layer-embedding tensors from disk, so set `--lazy-mode off` too.)
 - The field that turns thinking off per request is detected live by
-  `scripts/detect_thinking.py` and stored in `config/client.env`.
+  `scripts/detect_thinking.py` and stored per host in `config/client.$(hostname -s).env`
+  (git-ignored pattern: commit with `git add -f`); readers fall back to `config/client.env`.
 
 ## Next step on the Mac
 

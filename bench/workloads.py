@@ -13,9 +13,14 @@ _THINGS = ["bridges", "windmills", "ships", "libraries", "orchards", "lighthouse
            "schools", "printing presses", "canals", "clock towers"]
 
 
+# Calibrated on Qwen4: this digit-heavy text yields ~2.5 chars/token (the 128K-char
+# document measured 50,914 prompt tokens), not the ~4 of ordinary prose.
+CHARS_PER_TOKEN = 2.5
+
+
 @functools.lru_cache(maxsize=8)
 def make_document(approx_tokens: int, seed: int = 0) -> str:
-    """Deterministic pseudo-historical document of ~approx_tokens tokens (~4 chars/token)."""
+    """Deterministic pseudo-historical document of ~approx_tokens tokens (~2.5 chars/token)."""
     rng = random.Random(seed)
     parts: list[str] = []
     tokens = 0
@@ -23,7 +28,7 @@ def make_document(approx_tokens: int, seed: int = 0) -> str:
         s = (f"In {rng.randint(1700, 2020)}, the town of {rng.choice(_PLACES)} "
              f"{rng.choice(_VERBS)} {rng.randint(2, 900)} {rng.choice(_THINGS)}. ")
         parts.append(s)
-        tokens += len(s) // 4
+        tokens += len(s) / CHARS_PER_TOKEN
     return "".join(parts)
 
 

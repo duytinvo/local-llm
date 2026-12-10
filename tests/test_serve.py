@@ -1,6 +1,7 @@
 import http.server
 import os
 import signal
+import sys
 import socket
 import subprocess
 import threading
@@ -12,6 +13,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVE = ROOT / "scripts" / "serve.sh"
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "darwin", reason="serve.sh needs bash 5 (Linux only)"
+)
 
 PRESETS = (
     "FAST_CTX=32768\nFAST_KV=q8_0\nFAST_N_CPU_MOE=0\nFAST_MTP_N=0\nFAST_MOE_CACHE_MIB=0\n"

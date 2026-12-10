@@ -36,6 +36,9 @@ def render_markdown(records: list[dict]) -> str:
         "Generated from `bench/results/results.jsonl` (latest result per machine/engine/"
         "preset/config/workload). Greedy, thinking off, 512 max tokens, median of 3 runs.",
         "",
+        "Mac full-workload rows were measured on the `long` preset; the router default is "
+        "`max` (same speed, larger context).",
+        "",
         "| machine | engine | preset | config | workload | decode t/s | prefill t/s | TTFT s | ok |",
         "|---|---|---|---|---|---|---|---|---|",
     ]

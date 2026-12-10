@@ -37,7 +37,13 @@ def test_make_document_deterministic_and_sized():
     a = make_document(2000, seed=1)
     assert a == make_document(2000, seed=1)
     assert a != make_document(2000, seed=2)
-    assert 6_000 <= len(a) <= 10_000
+    assert 4_500 <= len(a) <= 5_500
+
+
+def test_make_document_matches_calibrated_char_budget():
+    # ~2.5 chars/token measured on Qwen4 (128K chars -> ~51K tokens)
+    assert 225_000 <= len(make_document(100_000)) <= 275_000
+    assert 72_000 <= len(make_document(32_000)) <= 88_000
 
 
 def test_workloads_defined_and_checks():

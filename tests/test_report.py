@@ -25,3 +25,8 @@ def test_render_markdown_row():
 def test_render_markdown_none_and_failure():
     md = report.render_markdown([{**REC, "decode_tps": None, "ok": False}])
     assert "| — |" in md and "✗" in md
+
+
+def test_render_markdown_notes_mac_preset():
+    md = report.render_markdown([])
+    assert "measured on the `long` preset" in md and "router default is `max`" in md
