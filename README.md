@@ -113,8 +113,10 @@ The tuner only accepts configs that leave ≥ 768 MiB of VRAM free. Configs with
 fine but crashed later with CUDA OOM on new request shapes.
 
 **Service:**
-- The `llm` unit runs `scripts/serve_llm.sh`, which reads `config/llm.env` (`ENGINE`, `PRESET`).
-  `scripts/lib_llm.sh` holds the shared parser and unit renderer.
+- The `llm` unit runs `scripts/serve_llm.sh`, which reads `ENGINE` and `PRESET` from
+  `config/llm.env` (tracked default: Strata `max`), overridden key by key by
+  `config/llm.local.env` (git-ignored) when it exists. `scripts/lib_llm.sh` holds the shared
+  parser and unit renderer.
 - Logs: `journalctl --user -u llm -f`; Strata also writes `logs/strata-service.log`, which
   is never rotated: truncate it by hand now and then, with the service stopped.
 - Restart: `systemctl --user restart llm`. `Restart=always` brings it back after a crash.
@@ -125,13 +127,17 @@ fine but crashed later with CUDA OOM on new request shapes.
   unit after 30 s; to free the GPU, stop the service instead.
 - Binds `127.0.0.1` only and always requires the key.
 
-**Switch engine or preset** (only with `llm_engine.sh`, which owns `config/llm.env`):
+**Switch engine or preset** (only with `llm_engine.sh`):
 
 ```bash
-scripts/llm_engine.sh                     # status
+scripts/llm_engine.sh                     # status (the effective engine and preset)
 scripts/llm_engine.sh strata [preset]     # Strata (preset from config/strata.presets.env)
 scripts/llm_engine.sh llama.cpp fast      # rollback; llama.cpp presets fast / long / max
 ```
+
+`llm_engine.sh` writes the git-ignored `config/llm.local.env` and never touches the tracked
+`config/llm.env`, so a switch or rollback leaves `git status` clean. To go back to the tracked
+default, run `scripts/llm_engine.sh strata max` (or delete `config/llm.local.env` and restart `llm`).
 
 **One request at a time:** Strata serves a single request at once (FIFO queue), so
 concurrent clients take turns. Strata also takes ~37 GB RAM; heavy jobs on the box can push

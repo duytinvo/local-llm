@@ -7,7 +7,8 @@
 #   3. strata_eval.py --phase strata: sweep, runs S1-S4 on 127.0.0.1:8081, summary
 #      (bench/results/strata-summary.md; S5 writes bench/results/strata-192k-summary.md instead).
 # Env: STRATA_EVAL_PY (command for strata_eval.py; tests), STRATA_RESTORE_TIMEOUT (default 300 s),
-#      LLM_ENV_FILE (default config/llm.env; the eval refuses unless ENGINE=llama.cpp, exit 2).
+#      LLM_ENV_FILE, LLM_LOCAL_ENV_FILE (default config/llm.env, config/llm.local.env; the eval
+#      refuses unless the effective ENGINE is llama.cpp, exit 2).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,17 +25,18 @@ say() { echo "[strata_eval] $*"; }
 cd "$ROOT"
 
 # The eval needs llama.cpp behind llm (its baseline, and the restore below starts llm as configured).
-# config/llm.env is written by llm_engine.sh; a missing file means llama.cpp. Parsed with
-# serve_llm.sh's kv_get, so both read the same ENGINE.
+# The effective ENGINE (config/llm.env, overridden by config/llm.local.env, which llm_engine.sh
+# writes), read with serve_llm.sh's llm_cfg so both agree. Neither file means llama.cpp.
 # shellcheck source=lib_llm.sh
 source "$ROOT/scripts/lib_llm.sh"
-LLM_ENV="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
-if [[ -f "$LLM_ENV" ]]; then
-  engine="$(kv_get "$LLM_ENV" ENGINE)"
+LLM_ENV_FILE="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
+llm_cfg_files
+if [[ -f "$LLM_ENV_FILE" || -f "$LLM_LOCAL_ENV_FILE" ]]; then
+  engine="$(llm_cfg ENGINE)"
   engine="${engine//\"/}"
   engine="${engine//\'/}"
   if [[ "$engine" != "llama.cpp" ]]; then
-    echo "[strata_eval] llm runs ENGINE=${engine:-?} ($LLM_ENV); the eval needs llama.cpp." >&2
+    echo "[strata_eval] llm runs ENGINE=${engine:-?} ($LLM_ENV_FILE, $LLM_LOCAL_ENV_FILE); the eval needs llama.cpp." >&2
     echo "[strata_eval] switch to llama.cpp first: scripts/llm_engine.sh llama.cpp fast" >&2
     exit 2
   fi

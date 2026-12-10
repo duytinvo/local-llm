@@ -747,3 +747,25 @@ def test_eval_guard_reads_engine_like_serve_llm(stubs):
     r = subprocess.run([str(EVAL_SH)], env=_env(bin_dir, py, LLM_ENV_FILE=str(llm_env)),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
+
+
+
+@linux_only
+def test_eval_guard_honours_local_override(stubs):
+    tmp_path, bin_dir, log = stubs
+    py, calls = _eval_py(tmp_path, "exit 0")
+    tracked = tmp_path / "llm.env"
+    local = tmp_path / "llm.local.env"
+    tracked.write_text("ENGINE=strata\nPRESET=max\n")
+    local.write_text("ENGINE=llama.cpp\nPRESET=fast\n")
+    env = _env(bin_dir, py, LLM_ENV_FILE=str(tracked), LLM_LOCAL_ENV_FILE=str(local))
+    r = subprocess.run([str(EVAL_SH)], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr  # the override says llama.cpp
+    tracked.write_text("ENGINE=llama.cpp\nPRESET=fast\n")
+    local.write_text("ENGINE=strata\nPRESET=max\n")
+    log.unlink()
+    r = subprocess.run([str(EVAL_SH)], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "ENGINE=strata" in r.stderr and not log.exists()
+    local.unlink()  # no override: the tracked llama.cpp applies
+    r = subprocess.run([str(EVAL_SH)], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr

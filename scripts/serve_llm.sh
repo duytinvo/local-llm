@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Entry point of the llm systemd service: pick the engine from config/llm.env.
+# Entry point of the llm systemd service: pick the engine from config/llm.env (tracked default),
+# overridden per key by config/llm.local.env (git-ignored, written by llm_engine.sh).
 # Usage: serve_llm.sh [--dry-run]
-# Env overrides: LLM_ENV_FILE, STRATA_PRESETS_FILE, PRESETS_FILE (llama.cpp
-# presets), SERVE_SCRIPTS_DIR (where serve.sh/serve_strata.sh live; for tests)
-# llm.env keys: ENGINE=llama.cpp|strata, PRESET=<name> (strata: defaults to
+# Env overrides: LLM_ENV_FILE, LLM_LOCAL_ENV_FILE (default: llm.local.env beside LLM_ENV_FILE),
+# STRATA_PRESETS_FILE, PRESETS_FILE (llama.cpp presets), SERVE_SCRIPTS_DIR (where
+# serve.sh/serve_strata.sh live; for tests)
+# Keys: ENGINE=llama.cpp|strata, PRESET=<name> (strata: defaults to
 # STRATA_DEFAULT_PRESET from the presets file). Files are parsed as plain
-# KEY=VALUE (no quotes), never sourced. Exit 2 on config errors.
+# KEY=VALUE (no quotes), never sourced. Exit 2 on config errors, including a missing
+# llm.env (unless llm.local.env sets both ENGINE and PRESET).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LLM_ENV_FILE="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
 STRATA_PRESETS_FILE="${STRATA_PRESETS_FILE:-$ROOT/config/strata.presets.env}"
 PRESETS_FILE="${PRESETS_FILE:-$ROOT/config/presets.env}"
 SCRIPTS="${SERVE_SCRIPTS_DIR:-$ROOT/scripts}"
@@ -24,13 +26,18 @@ case "${1:-}" in
 esac
 (($# <= 1)) || die "too many arguments"
 
-# kv_get (shared with llm_engine.sh)
+# kv_get, llm_cfg (shared with llm_engine.sh, strata_eval.sh)
 # shellcheck source=lib_llm.sh
 source "$ROOT/scripts/lib_llm.sh"
+LLM_ENV_FILE="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
+llm_cfg_files
 
-[[ -f "$LLM_ENV_FILE" ]] || die "llm env file not found: $LLM_ENV_FILE"
-ENGINE="$(kv_get "$LLM_ENV_FILE" ENGINE)"
-PRESET="$(kv_get "$LLM_ENV_FILE" PRESET)"
+if [[ ! -f "$LLM_ENV_FILE" ]] && [[ -z "$(kv_get "$LLM_LOCAL_ENV_FILE" ENGINE)" \
+      || -z "$(kv_get "$LLM_LOCAL_ENV_FILE" PRESET)" ]]; then
+  die "llm env file not found: $LLM_ENV_FILE"
+fi
+ENGINE="$(llm_cfg ENGINE)"
+PRESET="$(llm_cfg PRESET)"
 
 case "$ENGINE" in
   llama.cpp)
@@ -43,7 +50,7 @@ case "$ENGINE" in
   strata)
     [[ -f "$STRATA_PRESETS_FILE" ]] || die "strata presets file not found: $STRATA_PRESETS_FILE (run strata_eval.sh)"
     [[ -n "$PRESET" ]] || PRESET="$(kv_get "$STRATA_PRESETS_FILE" STRATA_DEFAULT_PRESET)"
-    [[ -n "$PRESET" ]] || die "no PRESET in $LLM_ENV_FILE and no STRATA_DEFAULT_PRESET in $STRATA_PRESETS_FILE"
+    [[ -n "$PRESET" ]] || die "no PRESET in $LLM_ENV_FILE or $LLM_LOCAL_ENV_FILE and no STRATA_DEFAULT_PRESET in $STRATA_PRESETS_FILE"
     [[ "$PRESET" =~ ^[A-Za-z0-9_]+$ ]] || die "bad preset name '$PRESET'"
     CTX_VAR="STRATA_${PRESET^^}_CTX"
     CTX="$(kv_get "$STRATA_PRESETS_FILE" "$CTX_VAR")"
@@ -59,7 +66,7 @@ case "$ENGINE" in
     [[ "$MINP" =~ ^[0-9]+(\.[0-9]+)?$ || "$MINP" =~ ^\.[0-9]+$ ]] || die "STRATA_SPEC_MIN_P must be a decimal, got '$MINP'"
     CMD=("$SCRIPTS/serve_strata.sh" "$QUANT" --ctx "$CTX" --spec "$SPEC" --spec-min-p "$MINP" --service)
     ;;
-  *) die "unknown ENGINE '$ENGINE' in $LLM_ENV_FILE (expected llama.cpp|strata)" ;;
+  *) die "unknown ENGINE '$ENGINE' in $LLM_ENV_FILE / $LLM_LOCAL_ENV_FILE (expected llama.cpp|strata)" ;;
 esac
 
 if ((DRY_RUN)); then

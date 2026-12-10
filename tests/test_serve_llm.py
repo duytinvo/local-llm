@@ -195,3 +195,60 @@ def test_non_dry_run_execs_engine_script(tmp_path):
     assert p.wait(timeout=10) == 0
     pid, arg = out.read_text().split()
     assert int(pid) == p.pid and arg == "fast"
+
+
+
+# --- config/llm.local.env overrides config/llm.env per key ----------------------------------
+
+def run_local(tmp_path, tracked, local, presets=PRESETS):
+    """serve_llm.sh --dry-run with a tracked llm.env (None: missing) and a local override."""
+    env_file = tmp_path / "llm.env"
+    if tracked is None:
+        env_file.unlink(missing_ok=True)
+    else:
+        env_file.write_text(tracked)
+    local_file = tmp_path / "override.env"
+    local_file.unlink(missing_ok=True)
+    if local is not None:
+        local_file.write_text(local)
+    (tmp_path / "strata.presets.env").write_text(presets)
+    (tmp_path / "presets.env").write_text(LLAMA_PRESETS)
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LLM_ENV_FILE": str(env_file),
+           "LLM_LOCAL_ENV_FILE": str(local_file),
+           "STRATA_PRESETS_FILE": str(tmp_path / "strata.presets.env"),
+           "PRESETS_FILE": str(tmp_path / "presets.env")}
+    return subprocess.run([str(SCRIPT), "--dry-run"], env=env, capture_output=True, text=True)
+
+
+def test_local_overrides_tracked(tmp_path):
+    r = run_local(tmp_path, "ENGINE=strata\nPRESET=max\n", "ENGINE=llama.cpp\nPRESET=long\n")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == f"{ROOT}/scripts/serve.sh long"
+
+
+def test_local_overrides_per_key(tmp_path):
+    r = run_local(tmp_path, "ENGINE=strata\nPRESET=max\n", "PRESET=long\n")
+    assert r.returncode == 0, r.stderr
+    assert "serve_strata.sh" in r.stdout and "--ctx 131072" in r.stdout
+
+
+def test_missing_local_file_is_no_override(tmp_path):
+    r = run_local(tmp_path, "ENGINE=strata\nPRESET=max\n", None)
+    assert r.returncode == 0, r.stderr
+    assert "--ctx 196608" in r.stdout
+
+
+def test_local_default_is_beside_llm_env(tmp_path):
+    (tmp_path / "llm.local.env").write_text("ENGINE=llama.cpp\nPRESET=fast\n")
+    r = run(tmp_path, "ENGINE=strata\nPRESET=max\n", PRESETS)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == f"{ROOT}/scripts/serve.sh fast"
+
+
+def test_missing_tracked_needs_both_keys_locally(tmp_path):
+    r = run_local(tmp_path, None, "ENGINE=llama.cpp\nPRESET=fast\n")
+    assert r.returncode == 0, r.stderr
+    r = run_local(tmp_path, None, "ENGINE=llama.cpp\n")
+    assert r.returncode == 2 and "llm env file not found" in r.stderr
+    r = run_local(tmp_path, None, None)
+    assert r.returncode == 2

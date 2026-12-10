@@ -121,6 +121,15 @@ against S2 (Strata at 128K); S5 vs llama.cpp `max` is reported alongside.
   `llm`, waits for a usable server (Strata: `/health` 200 **and** `"loaded": true`; llama.cpp:
   `/health` 200), prints the result. With no args, prints the current engine/preset and health.
 
+**Design change (2026-12-10, user decision): local override.** A rollback rewrote the tracked
+`config/llm.env` and left the checkout dirty. Now `config/llm.env` is the tracked default
+(`ENGINE=strata`, `PRESET=max`) and `llm_engine.sh` writes only `config/llm.local.env` (git-ignored,
+exactly `ENGINE=`/`PRESET=`, atomic, after `serve_llm.sh --dry-run` validates the effective result),
+like `config/router.local.env`. The effective value of each key is the local file's if set, else the
+tracked file's (`llm_cfg` in `scripts/lib_llm.sh`), used by `serve_llm.sh`, `llm_engine.sh` and the
+`strata_eval.sh` guard. A missing local file means no override; a missing `llm.env` is still exit 2
+for `serve_llm.sh` unless the local file sets both keys.
+
 ### 4. Health semantics for the router
 
 - `router/health.py`: the remote probe treats a 200 whose JSON has `"loaded": false` as **down**

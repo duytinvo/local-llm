@@ -73,6 +73,7 @@ def env(tmp_path):
         "HOME": str(tmp_path),
         "STUB_DIR": str(stubs),
         "LLM_ENV_FILE": str(cfg / "llm.env"),
+        "LLM_LOCAL_ENV_FILE": str(cfg / "llm.local.env"),
         "STRATA_PRESETS_FILE": str(cfg / "strata.presets.env"),
         "PRESETS_FILE": str(cfg / "presets.env"),
         "UNIT_DIR": str(unit_dir),
@@ -104,6 +105,15 @@ def llm_env(tmp_path):
     return (tmp_path / "config" / "llm.env").read_text()
 
 
+def local_env(tmp_path):
+    p = tmp_path / "config" / "llm.local.env"
+    return p.read_text() if p.exists() else None
+
+
+def no_temp_left(tmp_path):
+    return not [p for p in (tmp_path / "config").iterdir() if p.name.startswith(".llm")]
+
+
 def test_bad_engine_leaves_config(env):
     tmp_path, _ = env
     r = run(env, "vllm")
@@ -118,9 +128,9 @@ def test_bad_preset_leaves_config(env):
     r = run(env, "strata", "huge")
     assert r.returncode == 2
     assert "huge" in r.stderr
-    assert llm_env(tmp_path) == LLM_ENV
+    assert llm_env(tmp_path) == LLM_ENV and local_env(tmp_path) is None
     assert log(tmp_path, "systemctl") == ""
-    assert not [p for p in (tmp_path / "config").iterdir() if p.name.startswith(".llm.env")]
+    assert no_temp_left(tmp_path)
 
 
 def test_bad_llama_preset_leaves_config(env):
@@ -143,7 +153,9 @@ def test_switch_to_strata_writes_and_restarts(env):
     responses(tmp_path, '200 {"status":"ok","loaded":true}')
     r = run(env, "strata", "max")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert llm_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
+    assert local_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
+    assert llm_env(tmp_path) == LLM_ENV  # the tracked default is never written
+    assert no_temp_left(tmp_path)
     assert "--user restart llm" in log(tmp_path, "systemctl")
     assert "daemon-reload" not in log(tmp_path, "systemctl")
     assert "ready" in r.stdout
@@ -154,7 +166,7 @@ def test_strata_default_preset_written_explicitly(env):
     responses(tmp_path, '200 {"loaded":true}')
     r = run(env, "strata")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert llm_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
+    assert local_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
 
 
 def test_llama_default_preset_fast_and_waits_for_200(env):
@@ -163,7 +175,8 @@ def test_llama_default_preset_fast_and_waits_for_200(env):
     responses(tmp_path, "000 -", '503 {"error":"loading"}', '200 {"status":"ok"}')
     r = run(env, "llama.cpp")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert llm_env(tmp_path) == "ENGINE=llama.cpp\nPRESET=fast\n"
+    assert local_env(tmp_path) == "ENGINE=llama.cpp\nPRESET=fast\n"
+    assert llm_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
     assert (tmp_path / "stubs" / "curl.count").read_text().strip() == "3"
 
 
@@ -193,7 +206,7 @@ def test_timeout_exits_1_with_rollback_hint(env):
     assert "log line from llm" in out
     assert "-u llm -n 20 --no-pager" in log(tmp_path, "journalctl")
     # The config stays switched (the rollback is the user's explicit command).
-    assert llm_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
+    assert local_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
 
 
 def test_timeout_journal_failure_still_exits_1(env):
@@ -304,9 +317,9 @@ def test_unit_install_failure_leaves_config(env):
     r = run(env, "strata", "max", UNIT_DIR=str(blocker / "units"))
     assert r.returncode == 1
     assert "llm_engine.sh llama.cpp fast" in r.stderr
-    assert llm_env(tmp_path) == LLM_ENV
+    assert llm_env(tmp_path) == LLM_ENV and local_env(tmp_path) is None
     assert "restart" not in log(tmp_path, "systemctl")
-    assert not [p for p in (tmp_path / "config").iterdir() if p.name.startswith(".llm.env")]
+    assert no_temp_left(tmp_path)
 
 
 def test_unit_render_root_with_special_chars(env, tmp_path):
@@ -326,3 +339,49 @@ def test_unit_render_root_with_special_chars(env, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     expected = (ROOT / "systemd" / "llm.service").read_text().replace("@ROOT@", str(root))
     assert (tmp_path / "units" / "llm.service").read_text() == expected
+
+
+
+# --- config/llm.local.env: the git-ignored override llm_engine.sh writes ---------------------
+
+def test_status_shows_local_override(env):
+    tmp_path, _ = env
+    (tmp_path / "config" / "llm.env").write_text("ENGINE=strata\nPRESET=max\n")
+    (tmp_path / "config" / "llm.local.env").write_text("ENGINE=llama.cpp\nPRESET=long\n")
+    responses(tmp_path, '200 {"status":"ok"}')
+    r = run(env)
+    assert r.stdout.strip().startswith("engine=llama.cpp preset=long ")
+
+
+def test_already_configured_uses_effective_config(env):
+    tmp_path, _ = env
+    (tmp_path / "config" / "llm.env").write_text("ENGINE=llama.cpp\nPRESET=fast\n")
+    (tmp_path / "config" / "llm.local.env").write_text("ENGINE=strata\nPRESET=max\n")
+    responses(tmp_path, '200 {"loaded":true}')
+    r = run(env, "strata", "max")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "already configured" in r.stdout
+    r = run(env, "llama.cpp", "fast")  # same as the tracked default, but not the effective config
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "already configured" not in r.stdout
+    assert local_env(tmp_path) == "ENGINE=llama.cpp\nPRESET=fast\n"
+    assert llm_env(tmp_path) == "ENGINE=llama.cpp\nPRESET=fast\n"
+
+
+def test_switch_replaces_local_file_with_two_lines(env):
+    tmp_path, _ = env
+    (tmp_path / "config" / "llm.local.env").write_text("# old\nENGINE=strata\nPRESET=max\nX=1\n")
+    responses(tmp_path, '200 {"status":"ok"}')
+    r = run(env, "llama.cpp", "long")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert local_env(tmp_path) == "ENGINE=llama.cpp\nPRESET=long\n"
+    assert llm_env(tmp_path) == LLM_ENV
+
+
+def test_bad_switch_leaves_existing_local_file(env):
+    tmp_path, _ = env
+    (tmp_path / "config" / "llm.local.env").write_text("ENGINE=strata\nPRESET=max\n")
+    r = run(env, "llama.cpp", "huge")
+    assert r.returncode == 2
+    assert local_env(tmp_path) == "ENGINE=strata\nPRESET=max\n"
+    assert no_temp_left(tmp_path)
