@@ -1,0 +1,72 @@
+"""Router configuration: environ > router.local.env > router.env > defaults."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from common import KEY_PATH, ROOT, parse_env
+
+
+@dataclass(frozen=True)
+class RouterConfig:
+    router_port: int
+    remote_url: str
+    local_port: int
+    local_preset: str
+    idle_timeout_s: float
+    health_interval_s: float
+    health_fails_down: int
+    local_ready_timeout_s: float
+    key_file: Path
+    presets_file: Path
+    llama_server: Path
+    log_dir: Path
+
+
+def _read(path: Path) -> dict[str, str]:
+    p = Path(path)
+    return parse_env(p.read_text()) if p.is_file() else {}
+
+
+def _num(env: Mapping[str, str], key: str, default: str, cast):
+    raw = env.get(key, default).strip()
+    try:
+        return cast(raw)
+    except ValueError:
+        raise ValueError(f"{key}={raw!r} is not a valid {cast.__name__}") from None
+
+
+def normalise_url(url: str) -> str:
+    url = url.strip().rstrip("/")
+    if url.endswith("/v1"):
+        url = url[:-3]
+    return url.rstrip("/")
+
+
+def load_config(
+    env_file: Path = ROOT / "config/router.env",
+    local_file: Path = ROOT / "config/router.local.env",
+    environ: Mapping[str, str] = os.environ,
+) -> RouterConfig:
+    keys = ("ROUTER_PORT", "REMOTE_URL", "LOCAL_PORT", "LOCAL_PRESET", "IDLE_TIMEOUT_S",
+            "HEALTH_INTERVAL_S", "HEALTH_FAILS_DOWN", "LOCAL_READY_TIMEOUT_S",
+            "LLAMA_SERVER", "LLM_KEY_FILE", "PRESETS_FILE", "LOG_DIR")
+    env = {**_read(env_file), **_read(local_file)}
+    env.update({k: environ[k] for k in keys if k in environ})
+    return RouterConfig(
+        router_port=_num(env, "ROUTER_PORT", "8080", int),
+        remote_url=normalise_url(env.get("REMOTE_URL", "")),
+        local_port=_num(env, "LOCAL_PORT", "8081", int),
+        local_preset=env.get("LOCAL_PRESET", "long").strip() or "long",
+        idle_timeout_s=_num(env, "IDLE_TIMEOUT_S", "600", float),
+        health_interval_s=_num(env, "HEALTH_INTERVAL_S", "5", float),
+        health_fails_down=_num(env, "HEALTH_FAILS_DOWN", "2", int),
+        local_ready_timeout_s=_num(env, "LOCAL_READY_TIMEOUT_S", "180", float),
+        key_file=Path(env["LLM_KEY_FILE"]) if env.get("LLM_KEY_FILE") else KEY_PATH,
+        presets_file=Path(env["PRESETS_FILE"]) if env.get("PRESETS_FILE") else ROOT / "config/presets.mac.env",
+        llama_server=Path(env["LLAMA_SERVER"]) if env.get("LLAMA_SERVER")
+        else ROOT / "llama.cpp/build/bin/llama-server",
+        log_dir=Path(env["LOG_DIR"]) if env.get("LOG_DIR") else ROOT / "logs",
+    )
