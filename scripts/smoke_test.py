@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end checks against the local server.
 
-Usage: smoke_test.py [--long] [--base-url URL]  (--long needs the `long` preset)
+Usage: smoke_test.py [--long] [--base-url URL] [--extra-body JSON]  (--long needs the `long` preset)
 """
 from __future__ import annotations
 
@@ -112,13 +112,16 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--long", action="store_true", help="add ~100K-token needle test")
     ap.add_argument("--base-url", default=f"{BASE_URL}/v1")
+    ap.add_argument("--extra-body", default=None,
+                    help="JSON merged into each request (default: thinking-off body)")
     args = ap.parse_args(argv)
+    extra = json.loads(args.extra_body) if args.extra_body else thinking_off_body()
 
     from openai import OpenAI
 
     client = OpenAI(base_url=args.base_url, api_key=read_key(), timeout=600)
     model = client.models.list().data[0].id
-    ch = Checks(client, model, thinking_off_body())
+    ch = Checks(client, model, extra)
     checks: list[tuple[str, Check]] = [
         ("basic", ch.basic), ("stream", ch.stream), ("tools", ch.tools), ("vision", ch.vision),
     ]

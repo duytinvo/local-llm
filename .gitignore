@@ -1,5 +1,6 @@
 models/
 llama.cpp/
+strata/
 logs/
 .venv/
 *.gguf

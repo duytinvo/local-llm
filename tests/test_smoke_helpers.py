@@ -34,3 +34,41 @@ def test_format_table_marks_pass_fail_and_flattens_detail():
     lines = smoke_test.format_table([("basic", True, "hi\nthere"), ("tool", False, "no")]).splitlines()
     assert lines[0].startswith("PASS") and "basic" in lines[0] and "hi there" in lines[0]
     assert lines[1].startswith("FAIL") and "tool" in lines[1]
+
+
+class _FakeOpenAI:
+    def __init__(self, **kw):
+        model = type("M", (), {"id": "m"})()
+        self.models = type("Models", (), {"list": lambda s: type("L", (), {"data": [model]})()})()
+
+
+def _captured_extra(monkeypatch, argv):
+    import openai
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_checks(client, model, extra):
+        seen["extra"] = extra
+        raise Stop
+    monkeypatch.setattr(openai, "OpenAI", _FakeOpenAI)
+    monkeypatch.setattr(smoke_test, "read_key", lambda: "k")
+    monkeypatch.setattr(smoke_test, "thinking_off_body", lambda: {"host": "default"})
+    monkeypatch.setattr(smoke_test, "Checks", fake_checks)
+    try:
+        smoke_test.main(argv)
+    except Stop:
+        pass
+    return seen["extra"]
+
+
+def test_default_extra_body_is_thinking_off_body(monkeypatch):
+    assert _captured_extra(monkeypatch, []) == {"host": "default"}
+
+
+def test_extra_body_option_overrides(monkeypatch):
+    body = '{"chat_template_kwargs":{"enable_thinking":false}}'
+    assert _captured_extra(monkeypatch, ["--extra-body", body]) == {
+        "chat_template_kwargs": {"enable_thinking": False}}
+    assert _captured_extra(monkeypatch, ["--extra-body", "{}"]) == {}  # thinking left on
