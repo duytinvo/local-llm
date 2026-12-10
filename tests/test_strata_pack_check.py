@@ -178,19 +178,19 @@ def test_main_exit_0_when_types_match(monkeypatch, capsys):
     t = {"blk.0.attn_q.weight": "Q8_0", "blk.0.ffn_gate_exps.weight": "IQ4_XS"}
     code, out = _main_with(monkeypatch, t, t, capsys)
     assert code == 0
-    assert "types match (2 tensors)" in out
+    assert "types match (2 tensors; 0 accepted differences)" in out
 
 
 def test_main_exit_1_and_lists_problems_on_mismatch(monkeypatch, capsys):
-    code, out = _main_with(monkeypatch, {"blk.0.hc_attn_up.weight": "Q6_K"},
-                           {"blk.0.hc_attn_up.weight": "BF16"}, capsys)
+    code, out = _main_with(monkeypatch, {"blk.0.attn_q.weight": "Q8_0"},
+                           {"blk.0.attn_q.weight": "BF16"}, capsys)
     assert code == 1
-    assert "blk.0.hc_attn_up.weight" in out and "Q6_K" in out and "BF16" in out
+    assert "blk.0.attn_q.weight: type differs (gguf Q8_0, pack BF16)" in out
 
 
 def test_main_empty_gguf_type_map_fails(monkeypatch, capsys):
     code, out = _main_with(monkeypatch, {}, {"blk.0.attn_q.weight": "Q8_0"}, capsys)
-    assert code == 1
+    assert code == 2
     assert "no tensors" in out
     assert "types match" not in out
 
@@ -200,7 +200,7 @@ def test_main_duplicate_conflict_in_gguf_fails(monkeypatch, capsys):
         raise ValueError("blk.0.attn_q.weight: Q4_K in s1 but Q8_0 in s2")
     monkeypatch.setattr(spc, "gguf_types", boom)
     monkeypatch.setattr(spc, "pack_types", lambda d: {})
-    assert spc.main(["s1", "s2", "--pack", "p"]) == 1
+    assert spc.main(["s1", "s2", "--pack", "p"]) == 2
     assert "blk.0.attn_q.weight" in capsys.readouterr().out
 
 
@@ -212,5 +212,63 @@ def test_main_leaves_out_the_mtp_block_and_ple_table_and_says_so(monkeypatch, ca
             "blk.0.ffn_gate_exps.weight": "IQ4_XS", "blk.1.ffn_gate_exps.weight": "IQ4_XS"}
     code, out = _main_with(monkeypatch, gguf, pack, capsys)
     assert code == 0
-    assert "types match (2 tensors)" in out
+    assert "types match (2 tensors; 0 accepted differences)" in out
     assert "blk.2" in out and "per_layer_token_embd.weight" in out
+
+
+# --- accepted differences (spec: "Accepted pack differences") --------------------------------
+
+def test_accepted_pairs_pass_and_are_counted(monkeypatch, capsys):
+    gguf = {"blk.0.ffn_gate_inp.weight": "F32", "blk.0.ffn_gate_inp_shexp.weight": "F32",
+            "blk.0.hc_attn_down_inject.weight": "Q8_0", "blk.0.hc_ffn_down_inject.weight": "Q8_0",
+            "blk.0.hc_attn_up.weight": "Q6_K", "blk.0.hc_ffn_up.weight": "Q6_K",
+            "blk.0.ssm_beta_alpha.weight": "Q8_0",
+            "output_hc_down.weight": "Q8_0", "output_hc_up.weight": "Q8_0",
+            "blk.0.ffn_gate_exps.weight": "IQ4_XS"}
+    pack = {n: ("IQ4_XS" if n == "blk.0.ffn_gate_exps.weight" else "BF16") for n in gguf}
+    code, out = _main_with(monkeypatch, gguf, pack, capsys)
+    assert code == 0
+    assert "types match (10 tensors; 9 accepted differences)" in out
+    assert "accepted: blk.0.hc_attn_up.weight (gguf Q6_K, pack BF16)" in out
+
+
+def test_accepted_tensor_with_another_target_type_fails(monkeypatch, capsys):
+    code, out = _main_with(monkeypatch, {"blk.0.hc_attn_up.weight": "Q6_K"},
+                           {"blk.0.hc_attn_up.weight": "F16"}, capsys)
+    assert code == 1
+    assert "blk.0.hc_attn_up.weight: type differs (gguf Q6_K, pack F16)" in out
+
+
+def test_accepted_tensor_with_another_source_type_fails(monkeypatch, capsys):
+    code, out = _main_with(monkeypatch, {"blk.0.hc_attn_up.weight": "Q5_K"},
+                           {"blk.0.hc_attn_up.weight": "BF16"}, capsys)
+    assert code == 1
+    assert "blk.0.hc_attn_up.weight: type differs" in out
+
+
+def test_expert_tensor_going_to_bf16_fails(monkeypatch, capsys):
+    code, out = _main_with(monkeypatch, {"blk.0.ffn_gate_exps.weight": "IQ4_XS"},
+                           {"blk.0.ffn_gate_exps.weight": "BF16"}, capsys)
+    assert code == 1
+    assert "blk.0.ffn_gate_exps.weight: type differs (gguf IQ4_XS, pack BF16)" in out
+    assert "types match" not in out
+
+
+def test_reader_errors_exit_2_not_1(monkeypatch, capsys):
+    def boom(paths):
+        raise ValueError("blk.0.attn_q.weight: Q4_K in s1 but Q8_0 in s2")
+    monkeypatch.setattr(spc, "gguf_types", boom)
+    assert spc.main(["s1", "--pack", "p"]) == 2
+
+
+def test_missing_pack_files_exit_2(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(spc, "gguf_types", lambda paths: {"blk.0.attn_q.weight": "Q8_0"})
+    assert spc.main(["s1", "--pack", str(tmp_path / "nope")]) == 2
+    assert "error" in capsys.readouterr().out
+
+
+def test_gguf_py_import_error_exits_2(monkeypatch, capsys):
+    def no_gguf():
+        raise ImportError("No module named 'gguf'")
+    monkeypatch.setattr(spc, "_gguf_api", no_gguf)
+    assert spc.main(["s1", "--pack", "p"]) == 2

@@ -9,6 +9,10 @@ GGUF it was packed from (terminal/tools/qwen4_split_gguf.py; named in index.txt'
 The trunk view splits llama.cpp's merged tensors (SPLITS); pack_types maps the parts back to the source names.
 Left out of the comparison, and said so: the MTP block (packed separately as the drafter) and the PLE table
 (read from the source GGUF itself with --ple-gguf).
+Accepted, and listed (spec "Accepted pack differences", user decision 2026-12-10): exactly the ACCEPTED
+(name pattern, GGUF type -> pack type) pairs that Strata v0.2.29's packer cannot avoid. Any other difference fails.
+
+Exit codes: 0 types match, 1 types differ, 2 error (unreadable input, gguf-py missing, shard conflict).
 """
 import argparse
 import re
@@ -27,6 +31,14 @@ SPLITS = {
     "hc_ffn_down_inject.weight": ("hc_ffn_down.weight", "hc_ffn_inject.weight"),
 }
 EXPERT_ROLES = ("gate", "up", "down")
+# (tensor-name pattern, GGUF type, pack type) the spec accepts as matched
+ACCEPTED = (
+    (re.compile(r"^blk\.\d+\.ffn_gate_inp(_shexp)?\.weight$"), "F32", "BF16"),     # routers: values BF16-exact
+    (re.compile(r"^blk\.\d+\.hc_(attn|ffn)_down_inject\.weight$"), "Q8_0", "BF16"),
+    (re.compile(r"^blk\.\d+\.hc_(attn|ffn)_up\.weight$"), "Q6_K", "BF16"),
+    (re.compile(r"^blk\.\d+\.ssm_beta_alpha\.weight$"), "Q8_0", "BF16"),
+    (re.compile(r"^output_hc_(down|up)\.weight$"), "Q8_0", "BF16"),
+)
 PLE_TABLE = "per_layer_token_embd.weight"
 BLK = re.compile(r"^blk\.(\d+)\.(.+)$")
 
@@ -43,6 +55,15 @@ def compare_types(gguf: dict[str, str], pack: dict[str, str]) -> list[str]:
         elif pack[name] != gtype:
             problems.append(f"{name}: type differs (gguf {gtype}, pack {pack[name]})")
     return problems
+
+
+def is_accepted(name: str, gguf_type: str, pack_type: str) -> bool:
+    return any(pat.match(name) and (gguf_type, pack_type) == (src, dst) for pat, src, dst in ACCEPTED)
+
+
+def accepted_differences(gguf: dict[str, str], pack: dict[str, str]) -> list[str]:
+    """Names whose type differs between GGUF and pack in one of the ACCEPTED ways."""
+    return [n for n, t in gguf.items() if n in pack and pack[n] != t and is_accepted(n, t, pack[n])]
 
 
 def _gguf_api():
@@ -161,12 +182,12 @@ def main(argv=None) -> int:
     try:
         gguf = gguf_types(args.gguf)
         pack = pack_types(args.pack)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, ImportError) as e:
         print(f"error: {e}")
-        return 1
+        return 2
     if not gguf:
         print("error: the GGUF shards hold no tensors; nothing to compare")
-        return 1
+        return 2
     skipped = not_packed(gguf, pack)
     if skipped:
         layers = sorted({m.group(1) for m in map(BLK.match, skipped) if m})
@@ -175,12 +196,16 @@ def main(argv=None) -> int:
                           + ([f"{PLE_TABLE} (read from the source GGUF)"] if PLE_TABLE in skipped else [])))
     skipped_set = set(skipped)
     compared = {n: t for n, t in gguf.items() if n not in skipped_set}
-    problems = compare_types(compared, pack)
+    accepted = accepted_differences(compared, pack)
+    for n in accepted:
+        print(f"accepted: {n} (gguf {compared[n]}, pack {pack[n]})")
+    accepted_set = set(accepted)
+    problems = compare_types({n: t for n, t in compared.items() if n not in accepted_set}, pack)
     if problems:
         print("\n".join(problems))
-        print(f"{len(problems)} of {len(compared)} tensors differ")
+        print(f"{len(problems)} of {len(compared)} tensors differ ({len(accepted)} accepted differences)")
         return 1
-    print(f"types match ({len(compared)} tensors)")
+    print(f"types match ({len(compared)} tensors; {len(accepted)} accepted differences)")
     return 0
 
 

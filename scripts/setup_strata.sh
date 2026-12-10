@@ -103,21 +103,30 @@ convert() {
   log "$q: MTP drafter (in-file blk.40) and expert profile"
   rm -rf "$out/mtp-rt.tmp"
   "$PY" "$TOOLS/qwen4_mtp_rt.py" --gguf "${shards[0]}" --out "$out/mtp-rt.tmp" --experts native
-  cp "$SRC/terminal/data/draft_vocab.bin" "$out/mtp-rt.tmp/"
+  cp "$SRC/terminal/data/$STRATA_DRAFT_VOCAB" "$out/mtp-rt.tmp/draft_vocab.bin"
   rm -rf "$out/mtp-rt"
   mv "$out/mtp-rt.tmp" "$out/mtp-rt"
   "$PY" "$TOOLS/make_profile.py" --no-base --n-layer 40 --n-expert 256 --out "$out/expert-profile-40x256.bin"
 
   log "$q: tensor type check"
-  if "$PY" "$ROOT/scripts/strata_pack_check.py" "${shards[@]}" --pack "$out" >"$out/pack-check.txt"; then
-    tail -n 1 "$out/pack-check.txt"
-    touch "$out/.done"
-  else
-    head -n 1 "$out/pack-check.txt"
-    tail -n 1 "$out/pack-check.txt"
-    log "$q: pack types differ from the GGUF; full list in $out/pack-check.txt (no .done written)"
-    failed+=("$q")
-  fi
+  local rc=0
+  "$PY" "$ROOT/scripts/strata_pack_check.py" "${shards[@]}" --pack "$out" >"$out/pack-check.txt" || rc=$?
+  case "$rc" in
+    0)
+      tail -n 1 "$out/pack-check.txt"
+      touch "$out/.done"
+      ;;
+    1)
+      grep -m 1 -E ': (type differs|missing from pack)' "$out/pack-check.txt" || true
+      tail -n 1 "$out/pack-check.txt"
+      log "$q: pack types differ from the GGUF; full list in $out/pack-check.txt (no .done written)"
+      failed+=("$q")
+      ;;
+    *)
+      cat "$out/pack-check.txt" >&2
+      die "$q: the pack check could not run (exit $rc)"
+      ;;
+  esac
 }
 
 for q in "${QUANTS[@]}"; do
