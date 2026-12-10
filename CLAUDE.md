@@ -4,6 +4,10 @@ A private OpenAI-compatible endpoint for Qwen4-35B-A3B via llama.cpp: a Linux RT
 server (sub-project 1a) and a Mac router with an on-demand local fallback (1b). See
 README.md for setup and usage.
 
+Status: 1a and 1b are done. 1a runs as the `llm` systemd user service on the 3090, on the
+tailnet. 1b was merged via PRs #1 and #3. 1c (Strata on the 3090) is next, and only if the
+bench harness shows it is faster and tool calling works.
+
 ## Commands
 
 ```bash
@@ -56,6 +60,7 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
 - **Benchmark numbers come from measurements.** `config/presets*.env` and `docs/benchmarks.md` are written by the tuners. Don't hand-edit numbers.
 - **Hardware:** the 3090 is sm_86 (Ampere). Blackwell-only engines (e.g. Basalt) don't run on it.
 - **Git:**
-  - `feat/3090-baseline` is the GitHub default branch. Linux/1a work is committed to it directly; Mac work arrives as PRs from `feat/mac-router`.
+  - `feat/3090-baseline` is the GitHub default branch. Linux/1a work is committed to it directly; Mac work arrives as PRs from `feat/mac-router` (fully merged so far).
+  - `master` is brought up to date from `feat/3090-baseline` by PR.
   - Remote: github.com/duytinvo/local-llm (private).
 - **Workflow:** superpowers skills. Brainstorm → spec → plan → subagent-driven implementation with spec and quality reviews.

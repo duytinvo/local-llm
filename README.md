@@ -123,6 +123,15 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   `config/router.local.env` (git-ignored).
 - **Local presets:** `config/presets.mac.env`. The router uses `LOCAL_PRESET` (default
   `max`). Re-tune with `.venv/bin/python scripts/tune_mac.py` (`--quick` for a short run).
+- **Tuned winner** (`tune_mac.py`, 2026-12-09, llama.cpp-metal f7c9e791e): UD-Q4_K_XL,
+  engram table on the GPU, MTP depth 1, q8_0 KV, GPU limit 56 GiB. All three presets
+  (`fast` 32K, `long` 128K, `max` 192K) share it; only the context differs. Measured on
+  `long` (details in `docs/benchmarks.md`):
+
+  | code / prose tok/s | tool calls tok/s | ~32K-token doc | ~97K-token doc | RSS |
+  |---|---|---|---|---|
+  | 91 / 78 | 139 | 114 tok/s, 20 s to first token | 84 tok/s, 82 s to first token | ~26 GiB |
+
 - **Status:** `curl -s 127.0.0.1:8080/router/status` shows remote health, local server
   state, and where requests are going. Every response carries an `X-Router-Backend:
   remote|local` header.
