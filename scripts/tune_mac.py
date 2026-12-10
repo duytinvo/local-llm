@@ -16,15 +16,17 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import itertools
+import json
 import os
 import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common import (ROOT, filler_text, is_healthy, post_json, read_key,  # noqa: E402
+from common import (ROOT, filler_text, is_healthy, read_key,  # noqa: E402
                     thinking_off_body, wait_ready)
 from tune import engine_version, pick_best, score, update_env  # noqa: E402
 from gpu_limit import current_limit_mb, target_mb  # noqa: E402
@@ -92,12 +94,21 @@ class Server:
         self.log = open(LOG_DIR / f"{self.tag}.log", "w")
         args = build_args(self.preset, self.cfg.local_port, self.cfg.key_file)
         t0 = time.monotonic()
-        self.proc = subprocess.Popen([str(self.cfg.llama_server), *args], stdout=self.log,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-        self.ready = wait_ready(self.base_url, timeout=600, alive=lambda: self.proc.poll() is None)
-        self.load_s = round(time.monotonic() - t0, 1)
-        if self.ready:
-            self.rss_mib = rss_mib(self.proc.pid)
+        try:
+            self.proc = subprocess.Popen([str(self.cfg.llama_server), *args], stdout=self.log,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
+        except BaseException:
+            self.log.close()
+            raise
+        try:
+            self.ready = wait_ready(self.base_url, timeout=600,
+                                    alive=lambda: self.proc.poll() is None)
+            self.load_s = round(time.monotonic() - t0, 1)
+            if self.ready:
+                self.rss_mib = rss_mib(self.proc.pid)
+        except BaseException:
+            self.__exit__(None, None, None)  # __exit__ is not called when __enter__ raises
+            raise
         return self
 
     def __exit__(self, *exc):
@@ -106,7 +117,10 @@ class Server:
                 os.killpg(self.proc.pid, signal.SIGTERM)
                 self.proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 self.proc.wait()
             except ProcessLookupError:
                 pass
@@ -118,12 +132,16 @@ class Server:
         return False
 
 
-def request_fits(base_url: str, ctx: int) -> bool:
+def request_fits(base_url: str, ctx: int, key_file: Path) -> bool:
     body = {"messages": [{"role": "user", "content": filler_text(int(ctx * VERIFY_FRACTION)) + "\nReply OK."}],
             "max_tokens": 16, **thinking_off_body()}
     try:
-        return bool(post_json("/v1/chat/completions", body, timeout=1800,
-                              base_url=base_url).get("choices"))
+        req = urllib.request.Request(
+            f"{base_url}/v1/chat/completions", data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {read_key(key_file)}"})
+        with urllib.request.urlopen(req, timeout=1800) as r:
+            return bool(json.load(r).get("choices"))
     except Exception:
         return False
 
@@ -163,11 +181,16 @@ def tune_candidate(cfg, base: MacPreset, cand: dict, version: str) -> dict:
 def verify_presets(cfg, winner: dict, version: str) -> list[dict]:
     rows = []
     for name in ("fast", "long", "max"):
-        p = apply(load_preset(cfg.presets_file, name), winner)
-        with Server(cfg, p, f"verify-{name}") as s:
-            fits = s.ready and request_fits(s.base_url, p.ctx)
-            rows.append({"preset": name, "ctx": p.ctx, "fits": "yes" if fits else "no",
-                         "load_s": s.load_s, "rss_mib": s.rss_mib})
+        row = {"preset": name, "ctx": "?", "fits": "no", "load_s": 0.0, "rss_mib": 0}
+        try:
+            p = apply(load_preset(cfg.presets_file, name), winner)
+            row["ctx"] = p.ctx
+            with Server(cfg, p, f"verify-{name}") as s:
+                fits = s.ready and request_fits(s.base_url, p.ctx, cfg.key_file)
+                row.update(fits="yes" if fits else "no", load_s=s.load_s, rss_mib=s.rss_mib)
+        except Exception as e:
+            row["fits"] = f"does not fit (error: {type(e).__name__}: {e})"
+        rows.append(row)
     return rows
 
 
@@ -213,16 +236,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"\nWinner: {best}", flush=True)
 
-    table = verify_presets(cfg, best, version)
-    print("\nPresets")
-    print_table(table, ["preset", "ctx", "fits", "load_s", "rss_mib"])
-
     rel = os.path.relpath(model_path(best["quant"]), ROOT)
     text = Path(cfg.presets_file).read_text()
     for k, v in preset_updates(best, rel).items():
         text = update_env(text, k, v)
     Path(cfg.presets_file).write_text(text)
     print(f"Wrote winner to {cfg.presets_file}", flush=True)
+
+    table = verify_presets(cfg, best, version)
+    print("\nPresets")
+    print_table(table, ["preset", "ctx", "fits", "load_s", "rss_mib"])
 
     if args.quick:
         return 0

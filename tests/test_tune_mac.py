@@ -57,3 +57,47 @@ def test_help_runs_standalone(tmp_path):
     r = subprocess.run([sys.executable, str(ROOT / "scripts/tune_mac.py"), "--help"],
                        cwd=tmp_path, env=env, capture_output=True, text=True)
     assert r.returncode == 0 and "--quick" in r.stdout
+
+
+def _fake_cfg(tmp_path, port):
+    from types import SimpleNamespace
+    return SimpleNamespace(local_port=port, key_file=tmp_path / "key",
+                           llama_server=ROOT / "tests/fake_llama_server.py")
+
+
+def load_preset_from(tmp_path):
+    f = tmp_path / "p.env"
+    f.write_text("MODEL=a.gguf\nMMPROJ=m.gguf\nENGRAM=gpu\nLONG_CTX=1000\nLONG_KV=q8_0\nLONG_MTP_N=0\n")
+    return load_preset(f, "long", tmp_path)
+
+
+def test_server_killed_when_enter_interrupted(tmp_path, monkeypatch):
+    monkeypatch.setattr(tune_mac, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("FAKE_LOAD_DELAY", "30")
+    holder = {}
+
+    def boom(*a, **k):
+        holder["proc"] = srv.proc
+        raise KeyboardInterrupt
+
+    srv = tune_mac.Server(_fake_cfg(tmp_path, 18765), load_preset_from(tmp_path), "t")
+    monkeypatch.setattr(tune_mac, "wait_ready", boom)
+    with pytest.raises(KeyboardInterrupt):
+        srv.__enter__()
+    assert holder["proc"].poll() is not None  # process reaped, not orphaned
+    assert srv.log.closed
+
+
+def test_server_exit_tolerates_dead_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(tune_mac, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("FAKE_OOM", "1")
+    with tune_mac.Server(_fake_cfg(tmp_path, 18766), load_preset_from(tmp_path), "t") as s:
+        assert not s.ready  # exited immediately; __exit__ must not raise
+
+
+def test_verify_presets_reports_errors_per_preset(tmp_path):
+    from types import SimpleNamespace
+    cfg = SimpleNamespace(presets_file=tmp_path / "missing.env")
+    rows = tune_mac.verify_presets(cfg, {"quant": "Q", "mtp_n": 0, "engram": "gpu"}, "v")
+    assert [r["preset"] for r in rows] == ["fast", "long", "max"]
+    assert all(r["fits"].startswith("does not fit (error:") for r in rows)
