@@ -114,6 +114,37 @@ def test_unknown_option_fails(presets):
     assert "unknown option" in r.stderr
 
 
+def test_parallel_unset_has_no_np(presets):
+    t = run(["long", "--dry-run"], presets).stdout.split()
+    assert "-np" not in t and "--kv-unified" not in t
+    assert val(t, "-c") == "131072"
+
+
+def test_parallel_two_keeps_full_ctx_per_slot(presets):
+    r = run(["long", "--dry-run"], presets, LLM_PARALLEL="2")
+    assert r.returncode == 0, r.stderr
+    t = r.stdout.split()
+    assert val(t, "-np") == "2"
+    assert val(t, "-c") == str(2 * 131072)
+    assert "--kv-unified" in t
+    assert val(t, "--kv-unified-per-slot") == "131072"
+
+
+def test_parallel_one(presets):
+    t = run(["long", "--dry-run"], presets, LLM_PARALLEL="1").stdout.split()
+    assert val(t, "-np") == "1" and val(t, "-c") == "131072"
+    assert "--kv-unified" not in t
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "abc", "1.5", ""])
+def test_parallel_invalid_fails(presets, bad):
+    r = run(["long", "--dry-run"], presets, LLM_PARALLEL=bad)
+    if bad == "":
+        assert r.returncode == 0 and "-np" not in r.stdout.split()
+    else:
+        assert r.returncode == 2 and "LLM_PARALLEL" in r.stderr
+
+
 @pytest.mark.parametrize("bad", ["08", "x", "-1"])
 def test_non_integer_override_fails(presets, bad):
     r = run(["long", "--dry-run"], presets, MTP_N_OVERRIDE=bad)

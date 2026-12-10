@@ -2,7 +2,7 @@
 # Launch llama-server with a named preset.
 # Usage: serve.sh <fast|long|max> [--dry-run]
 # Env overrides: PRESETS_FILE, LLAMA_SERVER, LLM_KEY_FILE, LLM_PORT,
-#                N_CPU_MOE_OVERRIDE, MTP_N_OVERRIDE, MOE_CACHE_MIB_OVERRIDE
+#                LLM_PARALLEL (slots; each keeps the preset ctx), N_CPU_MOE_OVERRIDE, MTP_N_OVERRIDE, MOE_CACHE_MIB_OVERRIDE
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -46,6 +46,11 @@ for v in CTX N_CPU_MOE MTP_N MOE_CACHE_MIB; do
   [[ "${!v}" =~ ^(0|[1-9][0-9]*)$ ]] || die "$v must be a non-negative integer, got '${!v}'"
 done
 
+PARALLEL="${LLM_PARALLEL:-}"
+if [[ -n "$PARALLEL" ]]; then
+  [[ "$PARALLEL" =~ ^[1-9][0-9]*$ ]] || die "LLM_PARALLEL must be a positive integer, got '$PARALLEL'"
+fi
+
 [[ -n "${MODEL:-}" ]] || die "MODEL not set in $PRESETS_FILE"
 [[ -n "${MMPROJ:-}" ]] || die "MMPROJ not set in $PRESETS_FILE"
 [[ "$MODEL" == /* ]] || MODEL="$ROOT/$MODEL"
@@ -64,6 +69,17 @@ ARGS=(
   --api-key-file "$KEY_FILE"
   --metrics
 )
+if [[ -n "$PARALLEL" ]]; then
+  if ((PARALLEL > 1)); then
+    # Shared KV pool of N*ctx, each slot capped at the preset ctx.
+    for i in "${!ARGS[@]}"; do
+      if [[ "${ARGS[i]}" == "-c" ]]; then ARGS[i+1]=$((CTX * PARALLEL)); fi
+    done
+    ARGS+=(-np "$PARALLEL" --kv-unified --kv-unified-per-slot "$CTX")
+  else
+    ARGS+=(-np 1)
+  fi
+fi
 if ((MTP_N > 0)); then ARGS+=(--spec-type draft-mtp --spec-draft-n-max "$MTP_N"); fi
 if ((MOE_CACHE_MIB > 0)); then ARGS+=(--moe-cache-mib "$MOE_CACHE_MIB"); fi
 

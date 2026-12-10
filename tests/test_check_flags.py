@@ -8,7 +8,7 @@ CHECK = ROOT / "scripts" / "check_flags.sh"
 ALL_FLAGS = [
     "--override-tensor", "--load-mode", "--lazy-mode", "--n-cpu-moe", "--spec-type", "draft-mtp",
     "--spec-draft-n-max", "--flash-attn", "--jinja", "--mmproj", "--api-key-file",
-    "--metrics", "--moe-cache-mib", "--reasoning",
+    "--metrics", "--parallel", "--kv-unified", "--kv-unified-per-slot", "--moe-cache-mib", "--reasoning",
 ]
 
 
