@@ -272,3 +272,18 @@ def test_gguf_py_import_error_exits_2(monkeypatch, capsys):
         raise ImportError("No module named 'gguf'")
     monkeypatch.setattr(spc, "_gguf_api", no_gguf)
     assert spc.main(["s1", "--pack", "p"]) == 2
+
+
+def test_hc_up_from_q8_0_is_accepted(monkeypatch, capsys):
+    gguf = {"blk.3.hc_ffn_up.weight": "Q8_0", "blk.3.hc_attn_up.weight": "Q8_0"}
+    code, out = _main_with(monkeypatch, gguf, {n: "BF16" for n in gguf}, capsys)
+    assert code == 0
+    assert "types match (2 tensors; 2 accepted differences)" in out
+    assert "accepted: blk.3.hc_ffn_up.weight (gguf Q8_0, pack BF16)" in out
+
+
+def test_q8_0_to_bf16_outside_the_listed_tensors_fails(monkeypatch, capsys):
+    code, out = _main_with(monkeypatch, {"blk.3.ffn_up_shexp.weight": "Q8_0"},
+                           {"blk.3.ffn_up_shexp.weight": "BF16"}, capsys)
+    assert code == 1
+    assert "blk.3.ffn_up_shexp.weight: type differs (gguf Q8_0, pack BF16)" in out

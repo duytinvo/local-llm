@@ -35,7 +35,8 @@ EXPERT_ROLES = ("gate", "up", "down")
 ACCEPTED = (
     (re.compile(r"^blk\.\d+\.ffn_gate_inp(_shexp)?\.weight$"), "F32", "BF16"),     # routers: values BF16-exact
     (re.compile(r"^blk\.\d+\.hc_(attn|ffn)_down_inject\.weight$"), "Q8_0", "BF16"),
-    (re.compile(r"^blk\.\d+\.hc_(attn|ffn)_up\.weight$"), "Q6_K", "BF16"),
+    (re.compile(r"^blk\.\d+\.hc_(attn|ffn)_up\.weight$"), "Q6_K", "BF16"),     # UD-IQ4_XS
+    (re.compile(r"^blk\.\d+\.hc_(attn|ffn)_up\.weight$"), "Q8_0", "BF16"),     # UD-IQ3_XXS
     (re.compile(r"^blk\.\d+\.ssm_beta_alpha\.weight$"), "Q8_0", "BF16"),
     (re.compile(r"^output_hc_(down|up)\.weight$"), "Q8_0", "BF16"),
 )
