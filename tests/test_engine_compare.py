@@ -384,3 +384,28 @@ def test_verdict_does_not_mutate_results():
     before = copy.deepcopy(r)
     ec.render_summary(r, ec.verdict(r), META)
     assert r == before
+
+
+def test_ollama2_error_with_all_values_still_fails():
+    """Everything measured and passing, but the run errored: overall False, line FAIL."""
+    r = _all_pass()
+    r["ollama-2"].error = "server crashed at shutdown"
+    v = ec.verdict(r)
+    assert v.overall is False
+    line = ec.overall_line(v)
+    assert "FAIL" in line and "server crashed at shutdown" in line and "PASS" not in line
+
+
+def test_missing_tool_record_on_errored_candidate_fails_function():
+    r = _all_pass()
+    r["ollama-2"].error = "died before tool"
+    del r["ollama-2"].workloads["tool"]
+    c = ec.verdict(r).criteria["function"]
+    assert c.passed is False and c.detail == "ollama-2 did not run: died before tool"
+
+
+def test_missing_tool_record_without_error_is_undecided():
+    r = _all_pass()
+    del r["ollama-2"].workloads["tool"]
+    c = ec.verdict(r).criteria["function"]
+    assert c.passed is None and "tool" in c.detail

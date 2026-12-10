@@ -273,14 +273,13 @@ def _function(cand: ConfigResult | None, who: str) -> Criterion:
     if tool and not tool.get("ok"):
         bad = {"tool workload": f"FAIL {_rec_error(tool)}", **bad}
     proxy = [k for k, v in live.items() if v == NEEDS_PROXY and k in PROXY_OK_LIVE]
-    missing = [k for k in REQUIRED_LIVE if k not in live]
+    missing = ([] if tool else ["tool workload"]) + [k for k in REQUIRED_LIVE if k not in live]
     value = f"{sum(v == 'ok' for v in live.values())}/{len(live)} ok" if live else "—"
     if bad:
         return Criterion(label, threshold, value, "—", None, False,
                          "; ".join(f"{k}: {v}" for k, v in bad.items()))
     if missing:
-        return _absent(label, threshold, value, "—", who, cand,
-                       "live checks " + ", ".join(missing))
+        return _absent(label, threshold, value, "—", who, cand, ", ".join(missing))
     detail = "all ok" + "".join(f"; {k}: {NEEDS_PROXY}" for k in proxy)
     return Criterion(label, threshold, value, "—", None, True, detail)
 
@@ -306,8 +305,10 @@ def verdict(results: dict[str, ConfigResult]) -> Verdict:
     cand = results.get(CANDIDATE)
     criteria = evaluate(cand, base, CANDIDATE)
     info = {n: evaluate(results[n], base, n) for n in INFORMATIONAL if n in results}
-    return Verdict(criteria, info, all(c.passed is True for c in criteria.values()),
-                   None if cand is None else cand.error)
+    error = None if cand is None else cand.error
+    # A run error fails the verdict even if every value was measured: the config did not run clean.
+    return Verdict(criteria, info,
+                   error is None and all(c.passed is True for c in criteria.values()), error)
 
 
 def _result_word(passed: bool | None) -> str:
@@ -316,12 +317,14 @@ def _result_word(passed: bool | None) -> str:
 
 def overall_line(v: Verdict) -> str:
     q = f"Could Ollama ({CANDIDATE}) replace Strata?"
+    extra = f"; undecided: {', '.join(v.undecided)}" if v.undecided else ""
+    if v.error:
+        failed = f"; failed {', '.join(v.failed)}" if v.failed else ""
+        return f"**{q} FAIL**: {CANDIDATE} did not run: {v.error}{failed}{extra}."
     if v.overall:
         return f"**{q} PASS**: every criterion of the verdict bar holds."
     if v.failed:
-        extra = f"; undecided: {', '.join(v.undecided)}" if v.undecided else ""
-        ran = f"{CANDIDATE} did not run: {v.error}; " if v.error else ""
-        return f"**{q} FAIL**: {ran}failed {', '.join(v.failed)}{extra}."
+        return f"**{q} FAIL**: failed {', '.join(v.failed)}{extra}."
     return f"**{q} undecided**: missing values for {', '.join(v.undecided)}."
 
 
