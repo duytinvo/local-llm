@@ -45,7 +45,16 @@ if "$GIT" -C llama.cpp symbolic-ref -q HEAD >/dev/null 2>&1; then
 fi
 (
   cd llama.cpp
-  "$ROOT/.venv/bin/cmake" -B build -DGGML_METAL=ON -DCMAKE_BUILD_TYPE=Release
+  # Some Command Line Tools installs leave a stale partial usr/include/c++/v1
+  # that shadows the SDK's libc++ (<mutex> not found). Detect and work around.
+  CXXFLAGS_EXTRA=""
+  if ! printf '#include <mutex>\nint main(){}\n' | c++ -x c++ -fsyntax-only - >/dev/null 2>&1; then
+    SDK="$(xcrun --show-sdk-path)"
+    CXXFLAGS_EXTRA="-nostdinc++ -isystem $SDK/usr/include/c++/v1"
+    echo "[setup] CLT libc++ headers shadowed; using SDK libc++ via CMAKE_CXX_FLAGS"
+  fi
+  "$ROOT/.venv/bin/cmake" -B build -DGGML_METAL=ON -DCMAKE_BUILD_TYPE=Release \
+    ${CXXFLAGS_EXTRA:+-DCMAKE_CXX_FLAGS="$CXXFLAGS_EXTRA"}
   "$ROOT/.venv/bin/cmake" --build build -j --target llama-server
 )
 LLAMA_SERVER="llama.cpp/build/bin/llama-server" scripts/check_flags.sh
