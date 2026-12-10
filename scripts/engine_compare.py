@@ -9,12 +9,36 @@ Design: docs/superpowers/specs/2026-12-10-ollama-3090-design.md ("Verdict bar").
 criterion is judged on ONE Ollama config (`ollama-2`, the one you would deploy); `ollama-1` and
 `llama.cpp-np2` are judged against the same bar for information only.
 
-This part is pure (configs, verdict, summary); the runtime that starts engines comes after it.
+The first part is pure (configs, verdict, summary); the runtime that starts engines (adapters,
+run_config, main) comes after it.
+
+Usage (by engine_compare.sh, which owns `llm`):
+  engine_compare.py [--only cfg,...] [--runs 3] [--skip-live]
+Exit 0 when the run completed (verdict either way), 1 on a run error (Ollama does not support the
+model's architecture, the GPU not freed between configs), 130 on SIGINT/SIGTERM (the engine that
+is up is stopped first).
+Env (tests): SERVE_SCRIPTS_DIR (serve.sh, serve_strata.sh), OLLAMA_BIN, ENGINE_COMPARE_STRATA_PORT,
+ENGINE_COMPARE_LLAMA_PORT, ENGINE_COMPARE_OLLAMA_PORT (defaults 8081, 8082, 11434),
+ENGINE_COMPARE_LOG_DIR (engine logs, default logs/engine-compare), ENGINE_COMPARE_VRAM_IDLE_MIB
+(VRAM used must be below this before an engine starts, default 1500), ENGINE_COMPARE_PIDFILE (the
+running engine's PID, for engine_compare.sh's cleanup).
 """
 from __future__ import annotations
 
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
 import sys
-from dataclasses import dataclass
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -412,3 +436,604 @@ def render_summary(results: dict[str, ConfigResult], v: Verdict, meta: dict) -> 
         L += [f"### {name} vs Strata (informational)", ""]
         L += _criteria_table(crit, name) + [""]
     return "\n".join(L)
+
+
+# === runtime ==================================================================================
+# One config at a time: wait until no engine is resident (ports closed, VRAM near idle) -> start
+# -> ready -> workloads -> scenarios -> live checks -> stop. Reuses strata_eval's memory guard and
+# process handling. Only passing records reach results.jsonl; everything else is in the summary.
+
+from bench.concurrency import make_scenario_record, run_scenario  # noqa: E402
+from bench.harness import RESULTS, append_record, bench_endpoint  # noqa: E402
+from bench.report import write_report  # noqa: E402
+from common import parse_env, read_key, thinking_off_body  # noqa: E402
+from strata_eval import (STRATA_ENV, SWAP_ERROR, MemMonitor, Server,  # noqa: E402
+                         llama_head, port_open, swap_used_mib, tree_swap_mib, vram_used_mib,
+                         wait_until)
+
+QUANT = "UD-IQ4_XS"
+OLLAMA_STORE = ROOT / "models" / "ollama" / "store"  # OLLAMA_MODELS (git-ignored models/)
+READY_TIMEOUT_S = 960  # serve_strata.sh gives up after 900 s; serve.sh after 300 s
+OLLAMA_LOAD_TIMEOUT_S = 1200
+GONE_TIMEOUT_S = 120  # port closed and VRAM back near idle, before any start
+LIVE_TIMEOUT_S = 4 * 3600
+REQUEST_TIMEOUT_S = 1800
+PORT_ENV = {"strata": "ENGINE_COMPARE_STRATA_PORT", "llama.cpp": "ENGINE_COMPARE_LLAMA_PORT",
+            "ollama": "ENGINE_COMPARE_OLLAMA_PORT"}
+LONG_CTX_MIN = 131072  # over_128k only when the per-request context is larger than this
+
+
+def log(msg: str) -> None:
+    print(f"[engine_compare] {msg}", flush=True)
+
+
+class ArchitectureUnsupported(RuntimeError):
+    """Ollama cannot load this model's architecture: the comparison is moot; abort the run."""
+
+
+class RunAbort(RuntimeError):
+    """The run cannot go on safely (e.g. the GPU was not freed): no further config starts."""
+
+
+class Interrupted(BaseException):
+    """SIGINT/SIGTERM. A BaseException, so per-step `except Exception` handlers let it through."""
+
+
+def runtime_config(name: str) -> EngineConfig:
+    """CONFIGS[name] with its port from ENGINE_COMPARE_<ENGINE>_PORT if set (tests)."""
+    cfg = CONFIGS[name]
+    port = os.environ.get(PORT_ENV[cfg.engine])
+    return replace(cfg, port=int(port)) if port else cfg
+
+
+def engine_ports() -> list[int]:
+    return sorted({runtime_config(n).port for n in CONFIGS})
+
+
+def vram_idle_mib() -> int:
+    return int(os.environ.get("ENGINE_COMPARE_VRAM_IDLE_MIB", "1500"))
+
+
+def no_engine_resident(timeout: float | None = None) -> str | None:
+    """Wait until every engine port is closed and VRAM used is below the idle threshold.
+    None when that holds; otherwise why not (the run must not start another engine)."""
+    t = GONE_TIMEOUT_S if timeout is None else timeout
+    for port in engine_ports():
+        if not wait_until(lambda: not port_open(port), t, f"127.0.0.1:{port} to close"):
+            return f"127.0.0.1:{port} is still open"
+    limit = vram_idle_mib()
+
+    def idle() -> bool:
+        used = vram_used_mib()
+        return used is None or used < limit  # None: no nvidia-smi reading, nothing to wait for
+
+    if not wait_until(idle, t, f"VRAM used to drop below {limit} MiB"):
+        return (f"VRAM used is {vram_used_mib()} MiB, not below {limit} MiB after {t:.0f} s "
+                "(another engine resident?; ENGINE_COMPARE_VRAM_IDLE_MIB overrides the limit)")
+    return None
+
+
+def scripts_dir() -> Path:
+    return Path(os.environ.get("SERVE_SCRIPTS_DIR") or ROOT / "scripts")
+
+
+def log_dir() -> Path:
+    return Path(os.environ.get("ENGINE_COMPARE_LOG_DIR") or ROOT / "logs" / "engine-compare")
+
+
+def _get_json(url: str, timeout: float = 5) -> dict | None:
+    """GET url -> JSON body on 200, else None (no auth: /health and Ollama's /api need none)."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return json.loads(r.read() or b"{}") if r.status == 200 else None
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+class EngineProc(Server):
+    """strata_eval.Server (own process group, TERM then group SIGKILL on stop), with extra env,
+    output to a log file, and its PID in $ENGINE_COMPARE_PIDFILE for engine_compare.sh."""
+
+    def __init__(self, argv: list[str], port: int, env: dict[str, str], log_path: Path):
+        super().__init__(argv, port)
+        self.env, self.log_path = env, log_path
+        self.pidfile = os.environ.get("ENGINE_COMPARE_PIDFILE")
+
+    def start(self) -> None:
+        log("start: " + " ".join(self.argv) + "".join(f" {k}={v}" for k, v in self.env.items()))
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.log_path.open("w") as out:
+            self.proc = subprocess.Popen(self.argv, cwd=ROOT, stdin=subprocess.DEVNULL,
+                                         stdout=out, stderr=subprocess.STDOUT,
+                                         env={**os.environ, **self.env}, start_new_session=True)
+        if self.pidfile:
+            Path(self.pidfile).write_text(f"{self.proc.pid}\n")
+
+
+class Engine:
+    """Adapter: start() / ready() / prepare() / version() / stop() for one config."""
+
+    def __init__(self, cfg: EngineConfig):
+        self.cfg = cfg
+        self.proc: EngineProc | None = None
+        self.log_path = log_dir() / f"{cfg.name}.log"
+        self.model: str | None = None  # None: the first model the server lists
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.cfg.port}"
+
+    def argv(self) -> list[str]:
+        raise NotImplementedError
+
+    def env(self) -> dict[str, str]:
+        return {}
+
+    def start(self) -> None:
+        self.proc = EngineProc(self.argv(), self.cfg.port, self.env(), self.log_path)
+        self.proc.start()
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.alive()
+
+    def ready(self) -> bool:
+        return _get_json(f"{self.base_url}/health") is not None
+
+    def prepare(self) -> None:
+        """After ready, before any request (Ollama: create and load the model)."""
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            self.proc.stop()
+
+    def version(self) -> str:
+        raise NotImplementedError
+
+    def api_key(self) -> str:
+        return read_key()
+
+    def extra_body(self) -> dict:
+        return thinking_off_body()
+
+    def context_notes(self) -> list[str]:
+        return []
+
+    def log_text(self) -> str:
+        try:
+            return self.log_path.read_text(errors="replace")
+        except OSError:
+            return ""
+
+    def _ctx_check(self, per_slot: int | None, where: str) -> list[str]:
+        if per_slot is None:
+            return [f"context per slot not found ({where}); check it before trusting the "
+                    "long-context rows"]
+        if per_slot < self.cfg.ctx:
+            return [f"WARNING: context per slot is {per_slot} ({where}), below the configured "
+                    f"{self.cfg.ctx}: long-context results of this config are not comparable"]
+        return []
+
+
+class StrataEngine(Engine):
+    def argv(self) -> list[str]:
+        x = dict(self.cfg.extra)
+        return [str(scripts_dir() / "serve_strata.sh"), x["quant"], "--ctx", str(self.cfg.ctx),
+                "--spec", str(x["spec"]), "--spec-min-p", str(x["spec_min_p"])]
+
+    def env(self) -> dict[str, str]:
+        return {"STRATA_PORT": str(self.cfg.port)}
+
+    def ready(self) -> bool:
+        h = _get_json(f"{self.base_url}/health")
+        return h is not None and h.get("loaded") is not False
+
+    def version(self) -> str:
+        try:
+            return parse_env(STRATA_ENV.read_text()).get("STRATA_COMMIT", "unknown")[:9]
+        except OSError:
+            return "unknown"
+
+    def extra_body(self) -> dict:
+        return thinking_off_body(STRATA_CLIENT_ENV)
+
+    def context_notes(self) -> list[str]:
+        h = _get_json(f"{self.base_url}/health") or {}
+        ctx = h.get("max_context")
+        notes = [] if ctx is None else [f"Strata /health max_context {ctx} (1 slot)"]
+        return notes + self._ctx_check(ctx, "Strata /health max_context")
+
+
+_LLAMA_TOTAL = re.compile(r"llama_context: n_ctx\s*=\s*(\d+)")
+_LLAMA_SLOT = re.compile(r"new slot.*?n_ctx(?:_slot)?\s*=\s*(\d+)")
+_LLAMA_SEQ = re.compile(r"n_ctx_seq\s*=\s*(\d+)")
+
+
+def parse_llama_ctx(text: str) -> tuple[int | None, list[int]]:
+    """(total n_ctx, per-slot n_ctx of each slot) from a llama-server log."""
+    total = _LLAMA_TOTAL.findall(text)
+    slots = [int(x) for x in _LLAMA_SLOT.findall(text)]
+    if not slots:
+        slots = [int(x) for x in _LLAMA_SEQ.findall(text)][:1]
+    return (int(total[-1]) if total else None), slots
+
+
+class LlamaEngine(Engine):
+    def argv(self) -> list[str]:
+        return [str(scripts_dir() / "serve.sh"), str(self.cfg.preset)]
+
+    def env(self) -> dict[str, str]:
+        e = {"LLM_PORT": str(self.cfg.port)}
+        if self.cfg.parallel > 1:
+            e["LLM_PARALLEL"] = str(self.cfg.parallel)
+        return e
+
+    def version(self) -> str:
+        return llama_head() or "unknown"
+
+    def context_notes(self) -> list[str]:
+        total, slots = parse_llama_ctx(self.log_text())
+        per_slot = min(slots) if slots else None
+        notes = [f"llama-server context: {total if total is not None else '?'} total, "
+                 f"{per_slot if per_slot is not None else '?'} per slot ({len(slots)} slot "
+                 f"line(s) in the server log)"]
+        return notes + self._ctx_check(per_slot, f"llama-server log {self.log_path}")
+
+
+def ollama_settings() -> dict[str, str]:
+    return parse_env(OLLAMA_ENV.read_text()) if OLLAMA_ENV.exists() else {}
+
+
+def _repo_path(p: str) -> Path:
+    path = Path(os.path.expanduser(p))
+    return path if path.is_absolute() else ROOT / path
+
+
+def ollama_bin() -> Path:
+    if os.environ.get("OLLAMA_BIN"):
+        return Path(os.environ["OLLAMA_BIN"])
+    s = ollama_settings()
+    d = s.get("OLLAMA_DIR", "").replace("<ver>", s.get("OLLAMA_VERSION", ""))
+    return _repo_path(d) / "bin" / "ollama"
+
+
+class OllamaEngine(Engine):
+    def __init__(self, cfg: EngineConfig):
+        super().__init__(cfg)
+        self.name = f"qwen4-3090-{cfg.ctx}-p{cfg.parallel}"
+        self.modelfile = log_dir() / f"{self.name}.Modelfile"
+        self.created = False
+
+    def argv(self) -> list[str]:
+        return [str(ollama_bin()), "serve"]
+
+    def env(self) -> dict[str, str]:
+        return {**ollama_server_env(self.cfg), "OLLAMA_MODELS": str(OLLAMA_STORE)}
+
+    def _cli_env(self) -> dict[str, str]:
+        return {**os.environ, "OLLAMA_HOST": f"127.0.0.1:{self.cfg.port}"}
+
+    def ready(self) -> bool:
+        return _get_json(f"{self.base_url}/api/version") is not None
+
+    def _arch_check(self, msg: str) -> None:
+        text = f"{msg}\n{self.log_text()[-20000:]}"
+        if re.search(r"(unknown|unsupported)[^\n]*architecture", text, re.I):
+            line = next((l for l in text.splitlines()
+                         if re.search(r"architecture", l, re.I)), msg)
+            raise ArchitectureUnsupported(line.strip()[:300])
+
+    def prepare(self) -> None:
+        gguf = _repo_path(ollama_settings().get("OLLAMA_MODEL_FILE", ""))
+        if not gguf.is_file():
+            raise RuntimeError(f"merged GGUF not found: {gguf} (run scripts/setup_ollama.sh)")
+        self.modelfile.parent.mkdir(parents=True, exist_ok=True)
+        self.modelfile.write_text(modelfile_text(gguf, self.cfg.ctx))
+        log(f"ollama create {self.name} -f {self.modelfile}")
+        r = subprocess.run([str(ollama_bin()), "create", self.name, "-f", str(self.modelfile)],
+                           cwd=ROOT, env=self._cli_env(), capture_output=True, text=True,
+                           timeout=3600)
+        if r.returncode != 0:
+            out = " ".join((r.stdout + r.stderr).split())[-500:]
+            self._arch_check(out)
+            raise RuntimeError(f"ollama create failed (exit {r.returncode}): {out}")
+        self.created = True
+        log(f"loading {self.name}")
+        req = urllib.request.Request(
+            f"{self.base_url}/api/generate",
+            data=json.dumps({"model": self.name, "keep_alive": "60m"}).encode(),
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=OLLAMA_LOAD_TIMEOUT_S) as resp:
+                resp.read()
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            try:
+                msg = json.loads(body).get("error") or body
+            except ValueError:
+                msg = body
+            self._arch_check(msg)
+            raise RuntimeError(f"model did not load: HTTP {e.code}: {msg[:300]}") from None
+        listed = (_get_json(f"{self.base_url}/v1/models") or {}).get("data") or []
+        ids = [m.get("id", "") for m in listed]
+        self.model = next((i for i in ids if i.split(":")[0] == self.name), None)
+        if self.model is None:
+            raise RuntimeError(f"{self.name} not in /v1/models: {ids}")
+
+    def version(self) -> str:
+        v = (_get_json(f"{self.base_url}/api/version") or {}).get("version")
+        return v or ollama_settings().get("OLLAMA_VERSION") or "unknown"
+
+    def api_key(self) -> str:
+        return "unused"  # Ollama has no key auth; the real key is never sent to it
+
+    def extra_body(self) -> dict:
+        return dict(OLLAMA_THINKING_OFF)
+
+    def context_notes(self) -> list[str]:
+        ps = (_get_json(f"{self.base_url}/api/ps") or {}).get("models") or []
+        m = next((x for x in ps if str(x.get("name", "")).split(":")[0] == self.name), None)
+        notes, ctx = [], None
+        if m is not None:
+            ctx = m.get("context_length")
+            notes.append(f"ollama /api/ps context_length {ctx if ctx is not None else '?'} "
+                         f"(num_ctx {self.cfg.ctx}, OLLAMA_NUM_PARALLEL {self.cfg.parallel})")
+            size, vram = m.get("size"), m.get("size_vram")
+            if size and vram is not None:
+                mib = 1024 * 1024
+                notes.append(f"ollama: {vram // mib} of {size // mib} MiB in VRAM"
+                             + ("" if vram >= size else " (part of the model on the CPU)"))
+        else:
+            notes.append(f"ollama /api/ps does not list {self.name}")
+        return notes + self._ctx_check(ctx, "ollama /api/ps")
+
+    def stop(self) -> None:
+        if self.created and self.alive():
+            log(f"ollama stop {self.name}")
+            try:
+                subprocess.run([str(ollama_bin()), "stop", self.name], cwd=ROOT,
+                               env=self._cli_env(), capture_output=True, timeout=120)
+            except (OSError, subprocess.SubprocessError) as e:
+                log(f"ollama stop failed: {type(e).__name__}: {e}")
+        super().stop()
+
+
+ENGINES = {"strata": StrataEngine, "llama.cpp": LlamaEngine, "ollama": OllamaEngine}
+
+
+def make_engine(cfg: EngineConfig) -> Engine:
+    return ENGINES[cfg.engine](cfg)
+
+
+def live_argv(eng: Engine) -> list[str]:
+    argv = [sys.executable, str(ROOT / "scripts" / "strata_live_checks.py"),
+            "--base-url", f"{eng.base_url}/v1", "--extra-body", json.dumps(eng.extra_body())]
+    if eng.cfg.ctx > LONG_CTX_MIN:
+        argv += ["--long-ctx", str(eng.cfg.ctx)]
+    if isinstance(eng, OllamaEngine):
+        argv.append("--no-key")
+    return argv
+
+
+def parse_live(output: str) -> dict[str, str]:
+    """strata_live_checks.py lines -> check: "ok" | "FAIL <detail>" | NEEDS_PROXY."""
+    out = {}
+    for line in output.splitlines():
+        m = re.match(r"^([a-z0-9_]+): (ok|FAIL|needs proxy)\b(.*)$", line.strip())
+        if m:
+            name, word, rest = m.groups()
+            out[name] = (f"FAIL{rest}" if word == "FAIL" else
+                         NEEDS_PROXY if word == NEEDS_PROXY else "ok")
+    return out
+
+
+def _memory(peak: dict) -> dict:
+    return {"peak_vram_mib": peak.get("vram_mib"), "peak_rss_mib": peak.get("rss_mib"),
+            "own_swap_mib": peak.get("proc_swap_mib"),
+            "system_swap_growth_mib": peak.get("swap_growth_mib")}
+
+
+def _record_config(cfg: EngineConfig, extra_body: dict) -> dict:
+    return {"compare": cfg.name, "quant": QUANT, "ctx": cfg.ctx, "parallel": cfg.parallel,
+            **dict(cfg.extra), "thinking_off": json.dumps(extra_body, sort_keys=True)}
+
+
+def _openai(eng: Engine):
+    from openai import OpenAI
+    return OpenAI(base_url=f"{eng.base_url}/v1", api_key=eng.api_key(),
+                  timeout=REQUEST_TIMEOUT_S)
+
+
+def _wait_ready(eng: Engine, mon: MemMonitor) -> bool:
+    deadline = time.monotonic() + READY_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if not eng.alive() or mon.exceeded:
+            return False
+        if eng.ready():
+            return True
+        time.sleep(1)
+    return False
+
+
+def run_config(cfg: EngineConfig, runs: int = RUNS, skip_live: bool = False) -> ConfigResult:
+    """One config, start to stop. A failure becomes the result's error (the run goes on), except
+    ArchitectureUnsupported / RunAbort / Interrupted, which end the run; the engine is stopped
+    either way."""
+    res = ConfigResult(cfg, None, {}, {}, {}, {}, None, [])
+    busy = no_engine_resident()
+    if busy:
+        raise RunAbort(f"not starting {cfg.name}: {busy}")
+    log(f"=== {cfg.name}: {cfg.engine}, ctx {cfg.ctx} per slot, {cfg.parallel} slot(s), "
+        f"port {cfg.port}")
+    eng = make_engine(cfg)
+    passing: list[dict] = []  # records for results.jsonl, written once the memory peaks are known
+    mon: MemMonitor | None = None
+    try:
+        eng.start()
+        mon = MemMonitor(eng.proc.pid, read_vram=lambda: vram_used_mib(),
+                         read_swap=swap_used_mib, read_proc_swap=tree_swap_mib)
+        with mon:
+            if not _wait_ready(eng, mon):
+                res.error = (SWAP_ERROR if mon.exceeded else
+                             f"did not start (exit {eng.proc.exit_code()}); log {eng.log_path}")
+                return res
+            eng.prepare()
+            res.version = eng.version()
+            res.notes += eng.context_notes()
+            for n in res.notes:
+                log(n)
+            extra = eng.extra_body()
+            if not extra:
+                res.notes.append("WARNING: no thinking-off field for this engine; thinking on")
+            config = _record_config(cfg, extra)
+            preset = cfg.preset or cfg.name
+
+            def workloads() -> None:
+                fd, tmp = tempfile.mkstemp(prefix="engine-compare-", suffix=".jsonl")
+                os.close(fd)
+                try:
+                    recs = bench_endpoint(f"{eng.base_url}/v1", eng.api_key(), cfg.engine,
+                                          res.version, preset, config, WORKLOADS, runs=runs,
+                                          extra_body=extra, results_path=Path(tmp),
+                                          model=eng.model)
+                except Exception as e:  # nothing measured: every workload failed
+                    for w in WORKLOADS:
+                        res.workloads[w] = {"workload": w, "ok": False,
+                                            "error": f"{type(e).__name__}: {e}"}
+                    raise
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
+                for r in recs:
+                    if not r.get("ok") and not r.get("error"):
+                        r["error"] = r.get("problem") or "output check failed"
+                    res.workloads[r["workload"]] = r
+                    if r.get("ok"):
+                        passing.append(r)
+
+            def scenarios() -> None:
+                model = eng.model or _openai(eng).models.list().data[0].id
+                for name in SCENARIOS:
+                    log(f"scenario {name}")
+                    try:
+                        s = run_scenario(lambda: _openai(eng), model, name, extra,
+                                         offset_s=CHAT_OFFSET_S)
+                    except Exception as e:
+                        s = {"scenario": name, "wall_s": None, "ok": False, "requests": [
+                            {"workload": name, "ok": False, "error": f"{type(e).__name__}: {e}"}]}
+                    res.scenarios[name] = s
+                    log(f"  {name}: wall {s.get('wall_s')} s ok={s.get('ok')}")
+                    if s.get("ok"):
+                        passing.append(make_scenario_record(cfg.engine, res.version, preset,
+                                                            config, s))
+
+            def live() -> None:
+                r = subprocess.run(live_argv(eng), cwd=ROOT, capture_output=True, text=True,
+                                   timeout=LIVE_TIMEOUT_S)
+                print(r.stdout, end="", flush=True)
+                res.live.update(parse_live(r.stdout))
+                if not res.live:
+                    res.notes.append(f"live checks printed nothing (exit {r.returncode}): "
+                                     f"{' '.join(r.stderr.split())[-300:]}")
+
+            steps = [("workloads", workloads), ("scenarios", scenarios)]
+            if not skip_live:
+                steps.append(("live checks", live))
+            for name, step in steps:
+                if mon.exceeded or not eng.alive():
+                    break
+                try:
+                    step()
+                except Exception as e:  # record it, go on with the next step
+                    res.notes.append(f"{name}: {type(e).__name__}: {e}")
+                    log(f"{name} failed: {type(e).__name__}: {e}")
+            if mon.exceeded:
+                res.error = SWAP_ERROR
+            elif not eng.alive():
+                res.error = f"engine exited during the run (exit {eng.proc.exit_code()})"
+    except (ArchitectureUnsupported, RunAbort):
+        raise
+    except Exception as e:
+        res.error = f"{type(e).__name__}: {e}"
+    finally:
+        log(f"stopping {cfg.name}")
+        eng.stop()
+        if mon is not None:
+            res.memory = _memory(mon.peak())
+        for rec in passing:
+            rec["config"] = {**rec["config"], **res.memory}
+            append_record(rec, RESULTS)
+        if res.error:
+            log(f"{cfg.name} failed: {res.error}")
+    return res
+
+
+def write_summary(results: dict[str, ConfigResult], meta: dict) -> None:
+    SUMMARY.parent.mkdir(parents=True, exist_ok=True)
+    SUMMARY.write_text(render_summary(results, verdict(results), meta))
+
+
+def run_configs(names: list[str], runs: int = RUNS, skip_live: bool = False) -> dict:
+    """Each config in turn; the summary is rewritten after each one, so a run that is cut short
+    leaves the configs it finished."""
+    meta = {"date": dt.datetime.now().isoformat(timespec="seconds"),
+            "machine": socket.gethostname(), "configs": ", ".join(names), "runs": runs,
+            "live checks": "skipped" if skip_live else "run"}
+    results: dict[str, ConfigResult] = {}
+    for name in names:
+        results[name] = run_config(runtime_config(name), runs, skip_live)
+        write_summary(results, meta)
+    return results
+
+
+def parse_only(value: str) -> list[str]:
+    wanted = [v.strip() for v in value.split(",") if v.strip()]
+    unknown = [v for v in wanted if v not in CONFIGS]
+    if unknown or not wanted:
+        raise argparse.ArgumentTypeError(
+            f"unknown config(s) {', '.join(unknown) or '(none)'}; known: {', '.join(CONFIGS)}")
+    return [n for n in CONFIGS if n in wanted]  # always in CONFIGS order
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Strata vs llama.cpp vs Ollama on the 3090 "
+                                             "(run by engine_compare.sh)")
+    ap.add_argument("--only", type=parse_only, default=list(CONFIGS),
+                    help=f"comma-separated configs, run in this order: {','.join(CONFIGS)}")
+    ap.add_argument("--runs", type=int, default=RUNS, help="runs per workload (median)")
+    ap.add_argument("--skip-live", action="store_true", help="skip strata_live_checks.py")
+    args = ap.parse_args(argv)
+
+    def on_signal(signum, _frame):
+        # Once: a second signal must not cut the engine's stop (in run_config's finally) short.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise Interrupted(signum)
+
+    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGINT, signal.SIGTERM)}
+    rc = 1
+    try:
+        results = run_configs(args.only, args.runs, args.skip_live)
+        log(f"wrote {SUMMARY}")
+        log(overall_line(verdict(results)))
+        rc = 0
+    except Interrupted as e:
+        log(f"interrupted by signal {e.args[0]}; the engine that was up has been stopped")
+        rc = 130
+    except ArchitectureUnsupported as e:
+        log("ABORT: Ollama cannot load this model's architecture, so it cannot replace Strata "
+            f"on this version: {e}")
+        rc = 1
+    except RunAbort as e:
+        log(f"ABORT: {e}")
+        rc = 1
+    finally:
+        for s, h in previous.items():
+            signal.signal(s, h)
+    try:
+        write_report()  # docs/benchmarks.md, from whatever results.jsonl now holds
+    except Exception as e:
+        log(f"bench.report failed: {type(e).__name__}: {e}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

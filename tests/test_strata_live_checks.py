@@ -113,3 +113,16 @@ def test_over_128k_fails_unless_prompt_past_128k(fake, capsys, tokens, shown):
     code, lines = _run(fake, capsys, "--long-ctx", "200000")
     line = next(l for l in lines if l.startswith("over_128k"))
     assert line.startswith("over_128k: FAIL") and shown in line and code == 1
+
+
+def test_no_key_sends_no_authorization_and_reports_needs_proxy(fake, capsys, monkeypatch):
+    def no_key():
+        raise AssertionError("read_key called with --no-key")
+    monkeypatch.setattr(slc, "read_key", no_key)
+    fake["cfg"]["api_key"] = None  # Ollama: open
+    code, lines = _run(fake, capsys, "--no-key")
+    assert "auth_required: needs proxy" in lines
+    for name in ("multi_turn_tools", "parallel_tools", "stream_tools", "thinking_off",
+                 "long_sampled"):
+        assert f"{name}: ok" in lines
+    assert code == 0  # "needs proxy" is not a failure

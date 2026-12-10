@@ -409,3 +409,305 @@ def test_missing_tool_record_without_error_is_undecided():
     del r["ollama-2"].workloads["tool"]
     c = ec.verdict(r).criteria["function"]
     assert c.passed is None and "tool" in c.detail
+
+
+# --- runtime: engines against stub serve scripts / a stub ollama --------------------------------
+# Every engine here is tests/fake_engine.py on an ephemeral port; nothing touches 8080-8082/11434,
+# nvidia-smi, systemctl or a real ollama.
+
+import json  # noqa: E402
+import os  # noqa: E402
+import signal  # noqa: E402
+import socket  # noqa: E402
+import sys  # noqa: E402
+import threading  # noqa: E402
+
+import strata_eval  # noqa: E402
+
+TESTS = Path(__file__).resolve().parent
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _script(path: Path, body: str) -> None:
+    path.write_text("#!/usr/bin/env bash\n" + body)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def rt(tmp_path, monkeypatch):
+    """Stub serve.sh, serve_strata.sh and ollama; ports, logs, results and summary in tmp_path."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    events = tmp_path / "events.log"
+    fe = f'"$STUB_PY" "{TESTS}/fake_engine.py"'
+    _script(scripts / "serve.sh",
+            f'echo "argv serve.sh $* LLM_PORT=$LLM_PORT LLM_PARALLEL=${{LLM_PARALLEL:-}}" >> "$FAKE_EVENTS"\n'
+            '[[ "${STUB_FAIL_PRESET:-}" == "$1" ]] && { echo "[serve] stub: preset $1 fails"; exit 1; }\n'
+            f'exec {fe} llama "$LLM_PORT"\n')
+    _script(scripts / "serve_strata.sh",
+            f'echo "argv serve_strata.sh $* STRATA_PORT=$STRATA_PORT" >> "$FAKE_EVENTS"\n'
+            f'exec {fe} strata "$STRATA_PORT"\n')
+    _script(scripts / "ollama",
+            f'if [[ "$1" == serve ]]; then exec {fe} ollama-serve; fi\n'
+            f'exec {fe} ollama-cli "$@"\n')
+    gguf = tmp_path / "merged.gguf"
+    gguf.write_text("gguf")
+    ollama_env = tmp_path / "ollama.env"
+    ollama_env.write_text(f"OLLAMA_VERSION=0.0.fake\nOLLAMA_DIR={tmp_path}/nowhere\n"
+                          f"OLLAMA_MODEL_FILE={gguf}\n")
+    key = tmp_path / "key"
+    key.write_text("sekret\n")
+    ports = {"STRATA": _free_port(), "LLAMA": _free_port(), "OLLAMA": _free_port()}
+    for k, p in ports.items():
+        monkeypatch.setenv(f"ENGINE_COMPARE_{k}_PORT", str(p))
+    monkeypatch.setenv("SERVE_SCRIPTS_DIR", str(scripts))
+    monkeypatch.setenv("OLLAMA_BIN", str(scripts / "ollama"))
+    monkeypatch.setenv("ENGINE_COMPARE_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("FAKE_EVENTS", str(events))
+    monkeypatch.setenv("STUB_PY", sys.executable)
+    monkeypatch.setenv("LLM_KEY_FILE", str(key))  # strata_live_checks.py (a subprocess)
+    monkeypatch.delenv("ENGINE_COMPARE_PIDFILE", raising=False)
+    monkeypatch.setattr(ec, "OLLAMA_ENV", ollama_env)
+    monkeypatch.setattr(ec, "OLLAMA_STORE", tmp_path / "store")
+    monkeypatch.setattr(ec, "vram_used_mib", lambda: 300)
+    monkeypatch.setattr(strata_eval, "vram_used_mib", lambda: 300)  # Server.stop's wait
+    monkeypatch.setattr(ec, "read_key", lambda: "sekret")
+    monkeypatch.setattr(ec, "RESULTS", tmp_path / "results.jsonl")
+    monkeypatch.setattr(ec, "SUMMARY", tmp_path / "summary.md")
+    monkeypatch.setattr(ec, "write_report", lambda: None)
+    # code passes on the fake; long32k fails its truncation floor (the fake reports 7 tokens)
+    monkeypatch.setattr(ec, "WORKLOADS", ["code", "long32k"])
+    monkeypatch.setattr(ec, "CHAT_OFFSET_S", 0.1)
+    monkeypatch.setattr(ec, "GONE_TIMEOUT_S", 15)
+    return {"tmp": tmp_path, "events": events, "ports": ports, "scripts": scripts}
+
+
+def _events(rt) -> list[str]:
+    return rt["events"].read_text().splitlines() if rt["events"].exists() else []
+
+
+def _cfg(name):
+    return ec.runtime_config(name)
+
+
+def _up(eng, timeout=20):
+    eng.start()
+    assert strata_eval.wait_until(eng.ready, timeout, "stub engine ready")
+
+
+def test_runtime_config_ports_overridable(rt):
+    assert _cfg("strata").port == rt["ports"]["STRATA"]
+    assert _cfg("llama.cpp-np2").port == rt["ports"]["LLAMA"]
+    assert _cfg("ollama-2").port == rt["ports"]["OLLAMA"]
+    assert _cfg("ollama-2").ctx == 131072 and _cfg("ollama-2").parallel == 2
+
+
+def test_runtime_config_defaults(monkeypatch):
+    for k in ("STRATA", "LLAMA", "OLLAMA"):
+        monkeypatch.delenv(f"ENGINE_COMPARE_{k}_PORT", raising=False)
+    assert [ec.runtime_config(n).port for n in ec.CONFIGS] == [8081, 8082, 8082, 11434, 11434]
+
+
+def test_llama_adapter_start_ready_stop(rt):
+    eng = ec.make_engine(_cfg("llama.cpp-np2"))
+    _up(eng)
+    try:
+        assert eng.version()
+        port = rt["ports"]["LLAMA"]
+        assert f"argv serve.sh long LLM_PORT={port} LLM_PARALLEL=2" in _events(rt)
+        notes = eng.context_notes()
+        assert any("131072 per slot" in n for n in notes), notes
+    finally:
+        eng.stop()
+    assert not strata_eval.port_open(rt["ports"]["LLAMA"])
+
+
+def test_llama_max_has_no_parallel(rt):
+    eng = ec.make_engine(_cfg("llama.cpp-max"))
+    _up(eng)
+    eng.stop()
+    port = rt["ports"]["LLAMA"]
+    assert f"argv serve.sh max LLM_PORT={port} LLM_PARALLEL=" in _events(rt)
+
+
+def test_np2_slot_below_128k_is_noted(rt, monkeypatch):
+    monkeypatch.setenv("FAKE_SLOT_CTX", "65536")
+    eng = ec.make_engine(_cfg("llama.cpp-np2"))
+    _up(eng)
+    eng.stop()
+    notes = eng.context_notes()
+    assert any("65536" in n and "131072" in n and "WARNING" in n for n in notes), notes
+
+
+def test_strata_adapter_start_ready_stop(rt):
+    eng = ec.make_engine(_cfg("strata"))
+    _up(eng)
+    try:
+        port = rt["ports"]["STRATA"]
+        assert (f"argv serve_strata.sh UD-IQ4_XS --ctx 196608 --spec 3 --spec-min-p 0.35 "
+                f"STRATA_PORT={port}") in _events(rt)
+        assert any("196608" in n for n in eng.context_notes())
+    finally:
+        eng.stop()
+    assert not strata_eval.port_open(rt["ports"]["STRATA"])
+
+
+def test_ollama_adapter_start_ready_stop(rt):
+    eng = ec.make_engine(_cfg("ollama-2"))
+    _up(eng)
+    try:
+        eng.prepare()
+        assert eng.model == "qwen4-3090-131072-p2:latest"
+        assert eng.version() == "0.0.fake"
+        assert any("131072" in n for n in eng.context_notes())
+        mf = Path(eng.modelfile).read_text()
+        assert "PARAMETER num_ctx 131072" in mf and "PARAMETER temperature 0" in mf
+    finally:
+        eng.stop()
+    port = rt["ports"]["OLLAMA"]
+    ev = _events(rt)
+    start = next(e for e in ev if e.startswith("start ollama"))
+    assert f"OLLAMA_HOST=127.0.0.1:{port}" in start
+    assert "OLLAMA_NUM_PARALLEL=2" in start and "OLLAMA_FLASH_ATTENTION=1" in start
+    assert "OLLAMA_KV_CACHE_TYPE=q8_0" in start and f"OLLAMA_MODELS={rt['tmp']}/store" in start
+    assert ev.index("stop qwen4-3090-131072-p2") < ev.index(f"exit ollama-serve {port}")
+    assert not strata_eval.port_open(port)
+
+
+def test_ollama_stopped_and_port_free_before_next_config(rt):
+    assert ec.main(["--only", "ollama-1,ollama-2", "--runs", "1", "--skip-live"]) == 0
+    port = rt["ports"]["OLLAMA"]
+    ev = [e for e in _events(rt) if not e.startswith("argv")]
+    starts = [i for i, e in enumerate(ev) if e.startswith("start ollama")]
+    assert len(starts) == 2
+    first, second = ev[:starts[1]], ev[starts[1]:]
+    assert "OLLAMA_NUM_PARALLEL=1" in first[0] and "OLLAMA_NUM_PARALLEL=2" in second[0]
+    # model stopped, then the server gone, all before the second server starts
+    assert first.index("stop qwen4-3090-196608-p1") < first.index(f"exit ollama-serve {port}")
+    assert "stop qwen4-3090-131072-p2" in second and second[-1] == f"exit ollama-serve {port}"
+    assert not strata_eval.port_open(port)
+
+
+def test_config_failure_recorded_and_run_continues(rt, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL_PRESET", "max")
+    results = ec.run_configs(["llama.cpp-max", "llama.cpp-np2"], runs=1, skip_live=True)
+    assert list(results) == ["llama.cpp-max", "llama.cpp-np2"]
+    assert results["llama.cpp-max"].error and "did not start" in results["llama.cpp-max"].error
+    np2 = results["llama.cpp-np2"]
+    assert np2.error is None and np2.workloads["code"]["ok"] is True
+    summary = rt["tmp"].joinpath("summary.md").read_text()
+    assert "## llama.cpp-max" in summary and "did not start" in summary
+    assert "## llama.cpp-np2" in summary
+
+
+def test_only_passing_records_appended(rt):
+    results = ec.run_configs(["llama.cpp-np2"], runs=1, skip_live=True)
+    res = results["llama.cpp-np2"]
+    # every run of long32k failed: kept as a record with ok False and an error
+    assert res.workloads["long32k"]["ok"] is False and res.workloads["long32k"]["error"]
+    assert res.scenarios["two_agents"]["ok"] is True
+    assert res.scenarios["chat_behind_doc"]["ok"] is False  # long100k truncated on the fake
+    rows = [json.loads(l) for l in rt["tmp"].joinpath("results.jsonl").read_text().splitlines()]
+    assert sorted(r["workload"] for r in rows) == ["code", "two_agents"]
+    assert all(r["ok"] for r in rows)
+    assert all(r["engine"] == "llama.cpp" and r["config"]["parallel"] == 2 for r in rows)
+    m = res.memory
+    assert set(m) == {"peak_vram_mib", "peak_rss_mib", "own_swap_mib", "system_swap_growth_mib"}
+    assert m["own_swap_mib"] is not None
+
+
+def test_results_jsonl_is_appended_not_rewritten(rt):
+    path = rt["tmp"] / "results.jsonl"
+    path.write_text('{"old": 1}\n')
+    ec.run_configs(["llama.cpp-np2"], runs=1, skip_live=True)
+    assert path.read_text().startswith('{"old": 1}\n')
+
+
+def test_architecture_unsupported_aborts_run(rt, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_ARCH_FAIL", "1")
+    assert ec.main(["--only", "ollama-1,ollama-2", "--runs", "1", "--skip-live"]) == 1
+    out = capsys.readouterr()
+    assert "architecture" in (out.out + out.err)
+    assert len([e for e in _events(rt) if e.startswith("start ollama")]) == 1  # no ollama-2
+    assert not strata_eval.port_open(rt["ports"]["OLLAMA"])
+    summary = rt["tmp"] / "summary.md"
+    assert not summary.exists() or "## ollama-1" not in summary.read_text()
+
+
+def test_vram_not_freed_aborts_before_starting(rt, monkeypatch, capsys):
+    monkeypatch.setattr(ec, "vram_used_mib", lambda: 20000)
+    monkeypatch.setattr(ec, "GONE_TIMEOUT_S", 1)
+    assert ec.main(["--only", "llama.cpp-np2", "--runs", "1", "--skip-live"]) == 1
+    assert _events(rt) == []  # nothing started while the GPU was busy
+    assert "VRAM" in capsys.readouterr().out
+
+
+def test_live_checks_ollama_needs_proxy(rt):
+    results = ec.run_configs(["ollama-2"], runs=1, skip_live=False)
+    live = results["ollama-2"].live
+    assert {k: live[k] for k in ec.REQUIRED_LIVE} == {k: "ok" for k in ec.REQUIRED_LIVE}
+    assert live["auth_required"] == ec.NEEDS_PROXY
+    assert "over_128k" not in live  # 131072 per request: no --long-ctx
+
+
+def test_live_argv_long_ctx_only_past_128k(rt):
+    def argv(name):
+        return ec.live_argv(ec.make_engine(_cfg(name)))
+    assert "--long-ctx" not in argv("llama.cpp-np2") and "--long-ctx" not in argv("ollama-2")
+    for name in ("strata", "llama.cpp-max", "ollama-1"):
+        a = argv(name)
+        assert a[a.index("--long-ctx") + 1] == "196608"
+    assert "--no-key" in argv("ollama-1") and "--no-key" not in argv("strata")
+    extra = json.loads(argv("ollama-2")[argv("ollama-2").index("--extra-body") + 1])
+    assert extra == ec.OLLAMA_THINKING_OFF
+
+
+def test_parse_live_output():
+    out = ("multi_turn_tools: ok\nparallel_tools: FAIL 1 tool call(s)\n"
+           "over_128k: ok prompt_tokens=150000\nauth_required: needs proxy\nnoise\n")
+    assert ec.parse_live(out) == {"multi_turn_tools": "ok",
+                                  "parallel_tools": "FAIL 1 tool call(s)",
+                                  "over_128k": "ok", "auth_required": ec.NEEDS_PROXY}
+
+
+def test_signal_stops_engine_and_returns_130(rt, monkeypatch):
+    monkeypatch.setattr(ec, "WORKLOADS", ["code"] * 50)  # long enough to be interrupted
+    t = threading.Timer(3.0, os.kill, (os.getpid(), signal.SIGTERM))
+    t.start()
+    try:
+        assert ec.main(["--only", "llama.cpp-np2", "--runs", "1", "--skip-live"]) == 130
+    finally:
+        t.cancel()
+    assert not strata_eval.port_open(rt["ports"]["LLAMA"])
+    assert signal.getsignal(signal.SIGTERM) is not None
+    assert f"exit llama {rt['ports']['LLAMA']}" in _events(rt)
+
+
+def test_pidfile_holds_engine_pid_while_running(rt, monkeypatch, tmp_path):
+    pidfile = tmp_path / "pid"
+    pidfile.write_text("")
+    monkeypatch.setenv("ENGINE_COMPARE_PIDFILE", str(pidfile))
+    eng = ec.make_engine(_cfg("llama.cpp-np2"))
+    _up(eng)
+    assert int(pidfile.read_text()) == eng.proc.pid
+    eng.stop()
+    assert pidfile.read_text().strip() == ""
+
+
+def test_main_writes_summary_with_meta(rt):
+    assert ec.main(["--only", "llama.cpp-np2", "--runs", "1", "--skip-live"]) == 0
+    text = (rt["tmp"] / "summary.md").read_text()
+    assert text.startswith("<!-- generated by engine_compare.py")
+    assert "## llama.cpp-np2" in text and "## Verdict" in text
+
+
+def test_only_keeps_config_order(rt):
+    assert ec.parse_only("ollama-2,strata,llama.cpp-np2") == ["strata", "llama.cpp-np2",
+                                                              "ollama-2"]
+    with pytest.raises(SystemExit):
+        ec.main(["--only", "nope"])

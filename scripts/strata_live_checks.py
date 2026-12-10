@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Live client-behaviour checks against the 3090 service over the tailnet.
 
-Usage: strata_live_checks.py [--base-url URL] [--extra-body JSON] [--long-ctx N]
+Usage: strata_live_checks.py [--base-url URL] [--extra-body JSON] [--long-ctx N] [--no-key]
 
 Prints one line per check, "name: ok" or "name: FAIL <detail>", and exits 0 only if every
 check that ran passed. The key (common.read_key) goes only in the Authorization header.
 --long-ctx N (> 131072) adds the over_128k check.
+--no-key: an engine without API-key auth (Ollama). No Authorization header is sent and the key
+is never read; auth_required is not run but reported as "auth_required: needs proxy" (a
+key-checking proxy would be needed in front), which does not count as a failure.
 """
 from __future__ import annotations
 
@@ -38,13 +41,13 @@ def default_base_url() -> str:
 
 
 class Client:
-    def __init__(self, base_url: str, extra: dict):
-        self.base, self.extra = base_url.rstrip("/"), extra
+    def __init__(self, base_url: str, extra: dict, use_key: bool = True):
+        self.base, self.extra, self.use_key = base_url.rstrip("/"), extra, use_key
         self._model: str | None = None
 
     def _request(self, path: str, body: dict | None, auth: bool, timeout: float):
         headers = {"Content-Type": "application/json"}
-        if auth:
+        if auth and self.use_key:
             headers["Authorization"] = f"Bearer {read_key()}"
         data = json.dumps(body).encode() if body is not None else None
         return urllib.request.urlopen(
@@ -148,6 +151,7 @@ def auth_required(c: Client) -> tuple[bool, str]:
         return e.code in (401, 403), f"HTTP {e.code}"
 
 
+NEEDS_PROXY = "needs proxy"  # --no-key: auth_required needs a key-checking proxy in front
 SHOW_OK_DETAIL = {"over_128k"}  # checks whose detail (here: the prompt token count) is printed on ok
 
 
@@ -172,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="JSON merged into each request (default: thinking-off body)")
     ap.add_argument("--long-ctx", type=int, default=0,
                     help="served context; > 131072 adds the over_128k check")
+    ap.add_argument("--no-key", action="store_true",
+                    help="no Authorization header; auth_required reported as needs proxy")
     args = ap.parse_args(argv)
     extra = json.loads(args.extra_body) if args.extra_body else thinking_off_body()
     try:
@@ -179,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:
         print(f"base_url: FAIL {type(e).__name__}: {e}")
         return 1
-    c = Client(base, extra)
+    c = Client(base, extra, use_key=not args.no_key)
     checks: list[tuple[str, Callable[[Client], tuple[bool, str]]]] = [
         ("multi_turn_tools", multi_turn_tools), ("parallel_tools", parallel_tools),
         ("stream_tools", stream_tools), ("thinking_off", thinking_off),
@@ -189,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
         checks.append(("over_128k", over_128k))
     failed = False
     for name, fn in checks:
+        if args.no_key and name == "auth_required":
+            print(f"{name}: {NEEDS_PROXY}", flush=True)
+            continue
         try:
             ok, detail = fn(c)
         except Exception as e:  # report every failure, keep going
