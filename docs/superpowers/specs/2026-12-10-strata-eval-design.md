@@ -1,6 +1,6 @@
 # Sub-project 1c: Strata evaluation on the 3090 — design
 
-Date: 2026-12-10. Branch: `feat/strata-1c`. Status: draft, awaiting user approval.
+Date: 2026-12-10. Branch: `feat/strata-1c`. Status: approved by the user 2026-12-10.
 
 ## Intent
 
