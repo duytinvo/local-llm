@@ -74,7 +74,8 @@ kill %1
 .venv/bin/python scripts/tune.py               # ~1–2 h; rewrites config/presets.env + docs/benchmarks.md
 
 scripts/install_service.sh    # systemd user service "llm" (preset fast), linger on: starts at boot
-scripts/expose.sh             # tailscale serve: https://<linux-host>.<tailnet>.ts.net/v1 (--off to remove)
+scripts/expose.sh             # tailscale serve: https://<linux-host>.<tailnet>.ts.net/v1
+                              # (--off removes it, but resets *every* tailscale serve config on the host)
 ```
 
 **Presets** (`config/presets.env`, written by the tuner; all use MTP depth 2 and q8_0 KV).
@@ -172,7 +173,12 @@ Results are appended to `bench/results/results.jsonl` and summarised in `docs/be
 
 ## Operate
 
-- **Tests:** `.venv/bin/pytest` (Linux-only `serve.sh` tests are skipped on macOS).
+- **Tests:** `.venv/bin/pytest -q`, or one file with `.venv/bin/pytest tests/test_router_app.py -q`.
+  No GPU or model is needed: the tests use stub servers in `tests/`. The `serve.sh` tests
+  run only on Linux, and the `setup_mac.sh` tests only where `/bin/bash` is 3.2.
+- **Contributing:** work goes on a `feat/…`, `fix/…` or `docs/…` branch and lands as a PR
+  into `master`. `CLAUDE.md` has the repo's rules and gotchas and an overview of how the
+  router works.
 - **Logs:** `logs/` (server, router, local server). On Linux the service logs to
   `journalctl --user -u llm -f`.
 - **Updating llama.cpp:** re-run the setup script, then `scripts/check_flags.sh`, then re-tune.
