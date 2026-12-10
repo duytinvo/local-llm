@@ -66,6 +66,10 @@ code numbers and the worst prose numbers.
 
 128K fitted for both quants, so no context step-down was needed.
 
+On criterion 4: system-wide swap grew 263 MiB during S2 and 290 MiB during S3 while Strata loaded, but Strata's own
+swap (process-tree VmSwap) stayed at 0 MiB in every run. By the controller's ruling, the criterion is judged on
+Strata's own swap. System-wide growth also counts other processes paged out, and only drives the 2048 MiB abort.
+
 ### Decode and TTFT side by side
 
 | Workload | llama.cpp decode t/s | Strata IQ4_XS decode t/s | llama.cpp TTFT s | Strata IQ4_XS TTFT s |
@@ -80,6 +84,8 @@ code numbers and the worst prose numbers.
 | long100k (`long` / S2) | 132.4 | 260.0 | 55.195 | 23.969 |
 
 On short prompts (about 60–190 tokens) Strata's TTFT is a few tens of milliseconds higher than llama.cpp `fast`.
+Under the 128K preset it is lower than llama.cpp `long` on code (0.148 vs 0.227) and prose (0.182 vs 0.224), but
+higher on tool (0.199 vs 0.175).
 On the 32K and 100K documents it is much lower (prefill 4275.7 / 4023.7 t/s vs llama.cpp `long`'s 1768.1 /
 1747.4 t/s).
 
@@ -126,8 +132,8 @@ not from the smaller quant.
 ## Memory peaks
 
 From the runs table in `strata-summary.md`. RSS is the server's process tree (engine, CPU vision helper and HTTP
-front) and includes mmap'd model pages. VRAM is the whole GPU (nvidia-smi), including about 1.2 GB used by the
-desktop. "Strata swap" is the process tree's own VmSwap. "System swap growth" is system-wide, so it also counts
+front) and includes mmap'd model pages. VRAM is the whole GPU (nvidia-smi),
+including the 1223 MiB in use before Strata started (desktop and others; Task 6 live check). "Strata swap" is the process tree's own VmSwap. "System swap growth" is system-wide, so it also counts
 other processes paged out while Strata loaded; it only drives the 2048 MiB abort.
 
 | Run | Quant | Context | Peak RSS MiB | Peak VRAM MiB | Strata swap MiB | System swap growth MiB |
@@ -137,8 +143,9 @@ other processes paged out while Strata loaded; it only drives the 2048 MiB abort
 | S3 | UD-IQ3_XXS | 32768 | 30703 | 19543 | 0 | 290 |
 | S4 | UD-IQ3_XXS | 131072 | 33785 | 20787 | 0 | 14 |
 
-Strata loads all experts into RAM (about 20 GB) and caches them on the GPU, so it needs much more RAM than
-llama.cpp `fast`. On a 62 GB box, 34–37 GB leaves room for little else that is memory-heavy.
+Strata loads all experts into RAM (its log says "about 20 GB") and caches them on the GPU, so it needs much more
+RAM than llama.cpp `fast`. On a 62 GB box, a peak of 33888–37066 MiB (UD-IQ4_XS) or 30703–33785 MiB (UD-IQ3_XXS)
+leaves room for little else that is memory-heavy.
 
 ## What "matched quant" means here
 
@@ -149,7 +156,7 @@ S1/S2 count as matched under the spec's rules, with these accepted differences:
   - 80 router tensors (`ffn_gate_inp`, `ffn_gate_inp_shexp`) F32 → BF16. The values are already BF16-exact, so this
     is lossless.
   - 192 small projections (`hc_*_down_inject` Q8_0, `hc_*_up` Q6_K (Q8_0 in UD-IQ3_XXS), `ssm_beta_alpha` Q8_0,
-    `output_hc_*` Q8_0) → BF16. Max abs error 0.0156, about 0.65 GiB in total. BF16 is larger, so this cannot make
+    `output_hc_*` Q8_0) → BF16. Max abs error 0.0156; `iq_pack.py` reports 0.65 GiB of converted trunk tensors. BF16 is larger, so this cannot make
     Strata look faster.
   - Experts, attention, shared experts, token embedding and output head keep their exact types.
     `scripts/strata_pack_check.py` reports `types match (881 tensors; 272 accepted differences)` for both quants
@@ -172,18 +179,19 @@ Same 45 prompts on all three, greedy, thinking off: 35 scored automatically, 10 
 | strata-UD-IQ4_XS | 94.3 | 10/10 | 14/15 | 2/2 | 7/8 |
 | strata-UD-IQ3_XXS | 97.1 | 10/10 | 14/15 | 2/2 | 8/8 |
 
-- With 35 scored prompts, **one prompt is about 2.9 points**. 97.1 vs 94.3 is exactly one prompt, so it is not
+- With 35 scored prompts, **one prompt is about 2.9 points** (derived: 100/35 = 2.857). 97.1 vs 94.3 is exactly one prompt, so it is not
   evidence that UD-IQ3_XXS is better.
 - The prompts that differ (from `compare.md` and the answer files):
   - `exact_primes` ("sum of the first six prime numbers", expected 41) fails on all three. All three answer 28, the
     sum of the first five.
   - `tool_timer` ("Set a timer for 15 minutes") fails on both UD-IQ4_XS runs: llama.cpp and Strata both reply
     "I have set a timer for 15 minutes…" without calling `set_timer`. UD-IQ3_XXS calls `set_timer({"minutes":15})`.
-    That one prompt is the whole 2.9-point difference.
-- **Matched quant is close to identical.** By my count of the answer files, 32 of 45 answers from Strata UD-IQ4_XS
-  are byte-identical to llama.cpp's. The other 13 are the 10 open prompts, `code_valid_parens` (a different but
-  passing solution), and `tool_weather` / `tool_stock` (same call and arguments; only the optional text before the
-  call differs). No difference points to an engine bug.
+    That one prompt is the whole 2.8-point difference (97.1 − 94.3, from the generated scores).
+- **Matched quant is close to identical.** By my count of the answer files (derived, not a generated figure), 31 of 45
+  answers from Strata UD-IQ4_XS are byte-identical to llama.cpp's. The other 14 are the 10 open prompts,
+  `code_valid_parens` (a different but passing solution), `tool_weather` / `tool_stock` (same call and arguments;
+  only the optional text before the call differs) and `tool_fx` (same call and values; the argument keys are in a
+  different order). No difference points to an engine bug.
 - The open prompts are side by side in `bench/results/quality/compare.md`. **Whether UD-IQ3_XXS is acceptable is
   the user's call after reading them**; the scores alone can't settle it.
 
@@ -211,9 +219,12 @@ Per criterion, at matched quant (UD-IQ4_XS):
    the observed variance.
 2. **Tool calling and streaming:** pass in the harness and the smoke test, with the usage chunk the harness needs.
    But only single-call, single-turn tool use was tested.
-3. **Long context:** better, not merely within 10%: decode 1.88× / 1.96× and TTFT 0.41× / 0.43× at 32K / 100K
-   prompts. One Strata 128K config is as fast as its 32K config, so a single preset could replace `fast` and `long`.
-4. **Memory:** no swapping by Strata, but it holds 34–37 GB of RAM and, at 128K, leaves about 670 MiB of VRAM.
+3. **Long context:** on the long-document workloads (`long32k`, `long100k`) better, not merely within 10%: decode
+   1.88× / 1.96× and TTFT 0.41× / 0.43×. On short prompts under the 128K preset, TTFT is lower on code and prose
+   but higher on tool (0.199 vs 0.175 s). One Strata 128K config is as fast as its 32K config, so a single preset could replace `fast` and `long`.
+4. **Memory:** no swapping by Strata (its own swap 0 MiB, the measure the criterion uses; system-wide swap grew
+   263 MiB in S2 and 290 MiB in S3 while it loaded). It peaks at 33888–37066 MiB RSS (UD-IQ4_XS) and, at 128K,
+   leaves about 670 MiB of VRAM (from its log).
 5. **Vision:** works on the CPU.
 
 Quality at matched quant equals llama.cpp's.
@@ -230,7 +241,7 @@ Conditions for the switch, which is a separate, later job (user decision):
 - **Rollback:** keep llama.cpp, `serve.sh` and `llm.service` installed, so switching back is one command.
 - **Upgrades:** Strata changes fast (0.2.25–0.2.29 within one week). Pin the commit, as `config/strata.env` does,
   and re-run the pack check, smoke test and bench after every upgrade before serving it.
-- **RAM budget:** with 34–37 GB taken by Strata, anything else heavy on the box (builds, conversions) can push it
+- **RAM budget:** with 33888–37066 MiB (UD-IQ4_XS) taken by Strata, anything else heavy on the box (builds, conversions) can push it
   into swap; the eval's swap guard is not part of a service.
 
 **UD-IQ3_XXS:** it passes every criterion too, but it is barely faster than UD-IQ4_XS on Strata; its only clear gain
