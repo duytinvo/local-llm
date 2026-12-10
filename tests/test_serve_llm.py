@@ -12,7 +12,10 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def run(tmp_path, llm_env, presets=None):
+LLAMA_PRESETS = "FAST_CTX=32768\nLONG_CTX=131072\n"
+
+
+def run(tmp_path, llm_env, presets=None, extra_env=None):
     env_file = tmp_path / "llm.env"
     env_file.write_text(llm_env)
     pfile = tmp_path / "strata.presets.env"
@@ -23,7 +26,10 @@ def run(tmp_path, llm_env, presets=None):
         "HOME": str(tmp_path),
         "LLM_ENV_FILE": str(env_file),
         "STRATA_PRESETS_FILE": str(pfile),
+        "PRESETS_FILE": str(tmp_path / "presets.env"),
     }
+    (tmp_path / "presets.env").write_text(LLAMA_PRESETS)
+    env.update(extra_env or {})
     return subprocess.run(
         [str(SCRIPT), "--dry-run"], env=env, capture_output=True, text=True
     )
@@ -97,3 +103,67 @@ def test_unit_file_values():
 def test_committed_llm_env_is_current_behaviour():
     text = (ROOT / "config" / "llm.env").read_text().splitlines()
     assert "ENGINE=llama.cpp" in text and "PRESET=fast" in text
+
+
+def test_unknown_llama_preset_exits_2(tmp_path):
+    r = run(tmp_path, "ENGINE=llama.cpp\nPRESET=huge\n")
+    assert r.returncode == 2 and "huge" in r.stderr
+
+
+def test_bad_preset_name_exits_2(tmp_path):
+    r = run(tmp_path, "ENGINE=llama.cpp\nPRESET=a b;x\n")
+    assert r.returncode == 2
+
+
+@pytest.mark.parametrize("missing", ["STRATA_QUANT", "STRATA_SPEC", "STRATA_SPEC_MIN_P"])
+def test_strata_missing_key_exits_2(tmp_path, missing):
+    p = "".join(ln + "\n" for ln in PRESETS.replace("\r", "").splitlines()
+                if not ln.startswith(missing + "="))
+    r = run(tmp_path, "ENGINE=strata\nPRESET=max\n", p)
+    assert r.returncode == 2 and missing in r.stderr
+
+
+@pytest.mark.parametrize("old,new", [
+    ("STRATA_MAX_CTX=196608", "STRATA_MAX_CTX=abc"),
+    ("STRATA_MAX_CTX=196608", "STRATA_MAX_CTX=0"),
+    ("STRATA_SPEC=3", "STRATA_SPEC=x"),
+    ("STRATA_SPEC_MIN_P=0.35", "STRATA_SPEC_MIN_P=high"),
+])
+def test_strata_non_numeric_exits_2(tmp_path, old, new):
+    r = run(tmp_path, "ENGINE=strata\nPRESET=max\n", PRESETS.replace(old, new))
+    assert r.returncode == 2
+
+
+def test_missing_llm_env_exits_2(tmp_path):
+    r = run(tmp_path, "ENGINE=llama.cpp\n")
+    (tmp_path / "llm.env").unlink()
+    r = subprocess.run([str(SCRIPT), "--dry-run"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "LLM_ENV_FILE": str(tmp_path / "llm.env")})
+    assert r.returncode == 2
+
+
+def test_unknown_option_and_extra_args_exit_2(tmp_path):
+    (tmp_path / "llm.env").write_text("ENGINE=llama.cpp\nPRESET=fast\n")
+    env = {"PATH": "/usr/bin:/bin", "LLM_ENV_FILE": str(tmp_path / "llm.env")}
+    for args in (["--bogus"], ["--dry-run", "extra"]):
+        r = subprocess.run([str(SCRIPT), *args], capture_output=True, text=True, env=env)
+        assert r.returncode == 2, args
+
+
+def test_non_dry_run_execs_engine_script(tmp_path):
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    out = tmp_path / "out"
+    stub = stubs / "serve.sh"
+    stub.write_text(f'#!/bin/sh\necho "$$ $@" > {out}\n')
+    stub.chmod(0o755)
+    (tmp_path / "llm.env").write_text("ENGINE=llama.cpp\nPRESET=fast\n")
+    (tmp_path / "presets.env").write_text(LLAMA_PRESETS)
+    p = subprocess.Popen(
+        [str(SCRIPT)], stdout=subprocess.PIPE,
+        env={"PATH": "/usr/bin:/bin", "LLM_ENV_FILE": str(tmp_path / "llm.env"),
+             "PRESETS_FILE": str(tmp_path / "presets.env"),
+             "SERVE_SCRIPTS_DIR": str(stubs)})
+    assert p.wait(timeout=10) == 0
+    pid, arg = out.read_text().split()
+    assert int(pid) == p.pid and arg == "fast"

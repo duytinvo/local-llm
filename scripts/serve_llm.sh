@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Entry point of the llm systemd service: pick the engine from config/llm.env.
 # Usage: serve_llm.sh [--dry-run]
-# Env overrides: LLM_ENV_FILE, STRATA_PRESETS_FILE
+# Env overrides: LLM_ENV_FILE, STRATA_PRESETS_FILE, PRESETS_FILE (llama.cpp
+# presets), SERVE_SCRIPTS_DIR (where serve.sh/serve_strata.sh live; for tests)
 # llm.env keys: ENGINE=llama.cpp|strata, PRESET=<name> (strata: defaults to
 # STRATA_DEFAULT_PRESET from the presets file). Files are parsed as plain
-# KEY=VALUE, never sourced. Exit 2 on config errors.
+# KEY=VALUE (no quotes), never sourced. Exit 2 on config errors.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLM_ENV_FILE="${LLM_ENV_FILE:-$ROOT/config/llm.env}"
 STRATA_PRESETS_FILE="${STRATA_PRESETS_FILE:-$ROOT/config/strata.presets.env}"
+PRESETS_FILE="${PRESETS_FILE:-$ROOT/config/presets.env}"
+SCRIPTS="${SERVE_SCRIPTS_DIR:-$ROOT/scripts}"
 
 die() { echo "[serve_llm] error: $*" >&2; exit 2; }
 
@@ -43,7 +46,11 @@ PRESET="$(kv_get "$LLM_ENV_FILE" PRESET)"
 
 case "$ENGINE" in
   llama.cpp)
-    CMD=("$ROOT/scripts/serve.sh" "${PRESET:-fast}")
+    PRESET="${PRESET:-fast}"
+    [[ "$PRESET" =~ ^[A-Za-z0-9_]+$ ]] || die "bad preset name '$PRESET'"
+    [[ -f "$PRESETS_FILE" ]] || die "presets file not found: $PRESETS_FILE"
+    [[ -n "$(kv_get "$PRESETS_FILE" "${PRESET^^}_CTX")" ]] || die "unknown llama.cpp preset '$PRESET' (${PRESET^^}_CTX not in $PRESETS_FILE)"
+    CMD=("$SCRIPTS/serve.sh" "$PRESET")
     ;;
   strata)
     [[ -f "$STRATA_PRESETS_FILE" ]] || die "strata presets file not found: $STRATA_PRESETS_FILE (run strata_eval.sh)"
@@ -59,7 +66,10 @@ case "$ENGINE" in
     [[ -n "$QUANT" ]] || die "STRATA_QUANT not set in $STRATA_PRESETS_FILE"
     [[ -n "$SPEC" ]] || die "STRATA_SPEC not set in $STRATA_PRESETS_FILE"
     [[ -n "$MINP" ]] || die "STRATA_SPEC_MIN_P not set in $STRATA_PRESETS_FILE"
-    CMD=("$ROOT/scripts/serve_strata.sh" "$QUANT" --ctx "$CTX" --spec "$SPEC" --spec-min-p "$MINP" --service)
+    [[ "$CTX" =~ ^[1-9][0-9]*$ ]] || die "$CTX_VAR must be a positive integer, got '$CTX'"
+    [[ "$SPEC" =~ ^[1-9][0-9]*$ ]] || die "STRATA_SPEC must be a positive integer, got '$SPEC'"
+    [[ "$MINP" =~ ^[0-9]+(\.[0-9]+)?$ || "$MINP" =~ ^\.[0-9]+$ ]] || die "STRATA_SPEC_MIN_P must be a decimal, got '$MINP'"
+    CMD=("$SCRIPTS/serve_strata.sh" "$QUANT" --ctx "$CTX" --spec "$SPEC" --spec-min-p "$MINP" --service)
     ;;
   *) die "unknown ENGINE '$ENGINE' in $LLM_ENV_FILE (expected llama.cpp|strata)" ;;
 esac
