@@ -12,7 +12,7 @@ if ! tailscale status >/dev/null 2>&1; then
 fi
 
 if [[ "${1:-}" == "--off" ]]; then
-  tailscale serve reset
+  tailscale serve reset  # note: clears every `tailscale serve` config on this host
   echo "tailnet exposure removed"
   exit 0
 fi

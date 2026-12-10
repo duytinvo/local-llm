@@ -14,7 +14,7 @@ import sys
 import zlib
 from typing import Callable
 
-from common import BASE_URL, filler_text, read_key, thinking_off_body
+from common import BASE_URL, ROOT, filler_text, read_key, thinking_off_body
 
 MAX_TOKENS = 1024
 Check = Callable[[], "tuple[bool, str]"]
@@ -108,7 +108,7 @@ class Checks:
 
 
 def main(argv: list[str] | None = None) -> int:
-    sys.path.insert(0, ".")
+    sys.path.insert(0, str(ROOT))  # bench.workloads, from any working directory
     ap = argparse.ArgumentParser()
     ap.add_argument("--long", action="store_true", help="add ~100K-token needle test")
     ap.add_argument("--base-url", default=f"{BASE_URL}/v1")

@@ -116,18 +116,21 @@ Reused unchanged by 1b (Mac) and 1c (Strata).
 
 For each preset:
 
-1. For each MTP depth in {0, 1, 2}: find the smallest `N_CPU_MOE` in [0, 64] at which
+1. For each MTP depth in {0, 1, 2}: find the smallest `N_CPU_MOE` in [0, 40] (the model's layer count) at which
    the server loads with the preset's context and serves a ~2K-token request (binary
-   search; fit is monotone in `N_CPU_MOE`; llama.cpp allocates the full KV cache at
+   search, assuming fit is monotone in `N_CPU_MOE`; free VRAM is a noisy whole-GPU sample, so
+   the result can be one layer above the true minimum, but whatever is chosen did fit; llama.cpp allocates the full KV cache at
    load, so a successful load is the main signal), **and still leaves ≥ 768 MiB of free
    VRAM** (`MIN_FREE_MIB`). Loading is not enough: CUDA builds a graph per new request
    shape, and a `long` config that loaded with 186 MiB free crashed on the tool workload.
 2. For each fitting candidate, run the harness `code` + `prose` workloads.
 3. If `--moe-cache-mib` exists and the candidate has `N_CPU_MOE > 0`, also try it with
-   the remaining free VRAM (measured via nvidia-smi minus 1 GiB margin).
+   the remaining free VRAM minus `MIN_FREE_MIB` and a 512 MiB margin; a candidate whose free
+   VRAM drops below `MIN_FREE_MIB` during its benchmark is rejected.
 4. Pick the candidate with the highest mean decode tok/s across code + prose.
-5. Verify the winner with one request filling ~90% of the preset's context. If it fails,
-   add 1 to `N_CPU_MOE` and retry (up to 3 times), else mark the preset as not fitting.
+5. Verify the winner with one request filling ~85% of the preset's context, which must also
+   leave ≥ `MIN_FREE_MIB` free. If it fails, add 1 to `N_CPU_MOE` (at most 40) and retry
+   (up to 3 times), else mark the preset as not fitting.
 6. Write the verified `N_CPU_MOE`, `MTP_N`, `MOE_CACHE_MIB` into `presets.env`.
 
 All candidates' results go to `results.jsonl` so the choice is auditable.
@@ -149,8 +152,8 @@ All candidates' results go to `results.jsonl` so the choice is auditable.
 - `serve.sh <preset> [--dry-run]`: validate, build args, launch, wait for `/health`
   (300 s), CUDA OOM hint.
 - `smoke_test.py`: basic, stream, tool call, vision, `--long` needle test (~100K), now
-  sending the thinking-off field from `config/client.env` for the non-long checks.
-- systemd user unit running `serve.sh fast`, `Restart=always` (llama-server exits 0 on SIGTERM, which `on-failure` would not restart; `systemctl stop` still stops it), linger enabled.
+  sending the thinking-off field (`config/client.<host>.env`, else `config/client.env`) on every check.
+- systemd user unit running `serve.sh fast`, `Restart=always` (llama-server exits 0 on SIGTERM, which `on-failure` would not restart; `systemctl stop` still stops it), `RestartPreventExitStatus=2` (config errors), linger enabled.
 - Unit tests for all pure logic, runnable without a GPU.
 
 ## Error handling

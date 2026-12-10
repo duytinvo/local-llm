@@ -32,7 +32,7 @@ def probe(body: dict) -> tuple[str, str]:
            "temperature": 0, **body}
     try:
         msg = post_json("/v1/chat/completions", req, timeout=300)["choices"][0]["message"]
-    except (urllib.error.URLError, KeyError, IndexError) as e:
+    except (OSError, KeyError, IndexError) as e:  # URLError and timeouts are OSError
         return "", f"error: {e}"
     return msg.get("content") or "", msg.get("reasoning_content") or ""
 

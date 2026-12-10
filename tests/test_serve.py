@@ -1,5 +1,6 @@
 import http.server
 import os
+import re
 import signal
 import sys
 import socket
@@ -305,4 +306,34 @@ def test_sigterm_during_load(live, group):
         p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=10) == 143, live.read(p.err)
     assert port_free(live.port)
+    assert leftover_logs(live.tmp) == []
+
+
+ERROR_RE = re.compile(r"out of memory|cudamalloc failed|failed to allocate", re.I)
+
+
+def test_log_keeps_only_error_lines(live):
+    # The temp log only feeds oom_hint; under systemd a full copy would grow for the
+    # service's lifetime and duplicate journald.
+    p = live.start()
+    live.wait_ready(p)
+    (log,) = leftover_logs(live.tmp)
+    lines = [l for l in log.read_text().splitlines() if l.strip()]
+    assert all(ERROR_RE.search(l) for l in lines), lines
+    assert "listening" in live.read(p.out)  # normal output still reaches stdout
+
+
+def test_stale_logs_removed_at_start(live):
+    stale = live.tmp / "llm-serve.OLD123"
+    stale.write_text("from a SIGKILLed run\n")
+    p = live.start()
+    live.wait_ready(p)
+    assert not stale.exists()
+
+
+def test_crash_after_ready_exits_nonzero(live):
+    # systemd must see a failure (and restart) when llama-server dies on its own.
+    p = live.start(FAKE_DIE_AFTER="2")
+    live.wait_ready(p)
+    assert p.wait(timeout=10) != 0
     assert leftover_logs(live.tmp) == []

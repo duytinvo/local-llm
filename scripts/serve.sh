@@ -101,9 +101,24 @@ on_signal() {
 trap 'on_signal 143' TERM
 trap 'on_signal 130' INT
 
+# Logs of runs that were SIGKILLed (EXIT trap skipped). Only one serve.sh can hold
+# the port, which was checked above.
+rm -f "${TMPDIR:-/tmp}"/llm-serve.* 2>/dev/null || true
 LOG="$(mktemp -t llm-serve.XXXXXX)"
-echo "[serve] preset=$PRESET ctx=$CTX kv=$KV n_cpu_moe=$N_CPU_MOE mtp=$MTP_N moe_cache=$MOE_CACHE_MIB log=$LOG"
-exec {OUT}> >(tee "$LOG")
+echo "[serve] preset=$PRESET ctx=$CTX kv=$KV n_cpu_moe=$N_CPU_MOE mtp=$MTP_N moe_cache=$MOE_CACHE_MIB"
+# Pass all output through to stdout (journald under systemd); keep only the error lines
+# oom_hint looks for in $LOG, so it stays small for the service's whole lifetime.
+# (A bash loop, not awk: mawk block-buffers its input, which delays every line.)
+filter_log() {
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    printf '%s\n' "$line"
+    if [[ "${line,,}" =~ out\ of\ memory|cudamalloc\ failed|failed\ to\ allocate ]]; then
+      printf '%s\n' "$line" >> "$LOG"
+    fi
+  done
+}
+exec {OUT}> >(filter_log)
 TEE=$!
 "$LLAMA_SERVER" "${ARGS[@]}" >&"$OUT" 2>&1 {OUT}>&- &
 PID=$!

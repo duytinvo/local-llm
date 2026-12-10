@@ -80,3 +80,42 @@ def test_fits_false_when_request_fails(monkeypatch):
     monkeypatch.setattr(tune, "request_ok", lambda *a, **k: False)
     monkeypatch.setattr(tune, "gpu_free_mib", lambda: 10_000)
     assert tune.fits("long", {"n_cpu_moe": 0, "mtp_n": 0, "moe_cache_mib": 0}) is False
+
+
+@pytest.mark.parametrize("free, expected", [(tune.MIN_FREE_MIB, True),
+                                            (tune.MIN_FREE_MIB - 1, False)])
+def test_verify_requires_vram_headroom_after_long_request(monkeypatch, free, expected):
+    # Headroom is smallest after the longest prompt, so verify checks it there too.
+    monkeypatch.setattr(tune, "Server", _FakeServer)
+    monkeypatch.setattr(tune, "request_ok", lambda *a, **k: True)
+    monkeypatch.setattr(tune, "gpu_free_mib", lambda: free)
+    cfg = {"n_cpu_moe": 4, "mtp_n": 2, "moe_cache_mib": 0}
+    assert tune.verify("long", cfg, 131072) is expected
+
+
+def test_evaluate_scores_none_when_bench_leaves_too_little_vram(monkeypatch):
+    # e.g. a --moe-cache-mib candidate sized from free VRAM right after load
+    frees = iter([3000, tune.MIN_FREE_MIB - 1])  # after load, after the bench
+    monkeypatch.setattr(tune, "Server", _FakeServer)
+    monkeypatch.setattr(tune, "gpu_free_mib", lambda: next(frees))
+    monkeypatch.setattr(tune, "read_key", lambda: "k")
+    monkeypatch.setattr(tune, "bench_endpoint", lambda *a, **k: [
+        {"workload": "code", "decode_tps": 100.0, "ok": True},
+        {"workload": "prose", "decode_tps": 100.0, "ok": True}])
+    s, free = tune.evaluate("long", {"n_cpu_moe": 4, "mtp_n": 2, "moe_cache_mib": 1000}, "v")
+    assert s is None and free == 3000
+
+
+def test_verify_bump_stops_at_n_layers(monkeypatch):
+    seen = []
+    monkeypatch.setattr(tune, "find_min_fitting", lambda f, lo, hi: tune.N_LAYERS - 1)
+    monkeypatch.setattr(tune, "evaluate", lambda p, c, v: (100.0, 0))
+    monkeypatch.setattr(tune, "verify", lambda p, c, ctx: seen.append(c["n_cpu_moe"]) or False)
+    monkeypatch.setattr(tune, "MTP_DEPTHS", (0,))
+    assert tune.tune_preset("max", 196608, "v", moe_cache=False) is None
+    assert max(seen) <= tune.N_LAYERS
+
+
+def test_unknown_preset_rejected():
+    with pytest.raises(SystemExit):
+        tune.main(["huge"])

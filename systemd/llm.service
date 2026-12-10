@@ -1,6 +1,5 @@
 [Unit]
 Description=Local LLM server (llama.cpp, Qwen4-35B-A3B)
-After=default.target
 
 [Service]
 Type=simple
@@ -9,6 +8,8 @@ Restart=always
 RestartSec=5
 TimeoutStopSec=60
 SuccessExitStatus=143
+# serve.sh exits 2 on config errors (missing model, bad preset): don't retry forever.
+RestartPreventExitStatus=2
 
 [Install]
 WantedBy=default.target

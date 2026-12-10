@@ -161,13 +161,23 @@ def evaluate(preset: str, cfg: dict, version: str) -> tuple[float | None, int]:
         print(f"    bench {cfg_tag(cfg)} (free VRAM {free} MiB)", flush=True)
         recs = bench_endpoint(f"{BASE_URL}/v1", read_key(), "llama.cpp", version, preset,
                               cfg, ["code", "prose"], runs=3, extra_body=thinking_off_body())
+        after = gpu_free_mib()
+    if after < MIN_FREE_MIB:  # buffers grew during the bench (e.g. a moe-cache candidate)
+        print(f"    free VRAM after bench {after} MiB < {MIN_FREE_MIB}: rejected", flush=True)
+        return None, free
     return score(recs), free
 
 
 def verify(preset: str, cfg: dict, ctx: int) -> bool:
+    free = None
     with Server(preset, cfg, "-verify") as s:
         ok = s.ready and request_ok(int(ctx * VERIFY_FRACTION))
-    print(f"    verify {cfg_tag(cfg)} at ~{int(ctx * VERIFY_FRACTION)} tokens: {ok}", flush=True)
+        if ok:  # headroom is smallest after the longest prompt
+            free = gpu_free_mib()
+            ok = free >= MIN_FREE_MIB
+    note = "" if free is None else f" (free VRAM {free} MiB)"
+    print(f"    verify {cfg_tag(cfg)} at ~{int(ctx * VERIFY_FRACTION)} tokens: {ok}{note}",
+          flush=True)
     return ok
 
 
@@ -191,8 +201,9 @@ def tune_preset(preset: str, ctx: int, version: str, moe_cache: bool) -> dict | 
         s, free = evaluate(preset, cfg, version)
         print(f"  mtp={mtp} n_cpu_moe={n}: score={s}", flush=True)
         cands.append((cfg, s))
-        if moe_cache and n > 0 and free > 2048:
-            cfg2 = {**cfg, "moe_cache_mib": free - 1024}
+        cache_mib = free - MIN_FREE_MIB - 512  # leave the headroom fits() demanded, and some
+        if moe_cache and n > 0 and cache_mib >= 1024:
+            cfg2 = {**cfg, "moe_cache_mib": cache_mib}
             s2, _ = evaluate(preset, cfg2, version)
             print(f"  + moe_cache_mib={cfg2['moe_cache_mib']}: score={s2}", flush=True)
             cands.append((cfg2, s2))
@@ -203,14 +214,20 @@ def tune_preset(preset: str, ctx: int, version: str, moe_cache: bool) -> dict | 
     for _ in range(3):
         if verify(preset, best, ctx):
             return best
+        if best["n_cpu_moe"] >= N_LAYERS:
+            break
         best = {**best, "n_cpu_moe": best["n_cpu_moe"] + 1}
     return None
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("presets", nargs="*", default=["fast", "long", "max"])
+    ap.add_argument("presets", nargs="*", default=["fast", "long", "max"],
+                    help="any of fast, long, max (default: all)")
     args = ap.parse_args(argv)
+    unknown = [p for p in args.presets if p not in ("fast", "long", "max")]
+    if unknown:  # (not argparse choices: those reject a list default)
+        ap.error(f"unknown preset(s): {', '.join(unknown)}")
 
     if is_healthy():
         print("A server is already on the port. Stop it first: systemctl --user stop llm",
