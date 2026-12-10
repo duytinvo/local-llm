@@ -10,8 +10,6 @@ LLAMA_REF="${LLAMA_REF:-master}"
 GIT="${GIT:-/Library/Developer/CommandLineTools/usr/bin/git}"
 PY=".venv/bin/python"
 KEY_DIR="$HOME/.config/local-llm"
-QUANT="UD-IQ4_XS"
-MODEL_DIR="models/qwen4-35b-a3b/$QUANT"
 TODO=""
 
 say() { echo "[setup] $*"; }
@@ -80,9 +78,18 @@ else
   say "key already exists, leaving it alone"
 fi
 
-say "step 5: model shards"
+say "step 5: model files for config/presets.mac.env"
+# The quant and mmproj come from the preset the router actually loads.
+if ! SPEC="$("$PY" -m router.presets download-spec)"; then
+  echo "[setup] ERROR: cannot read MODEL/MMPROJ from config/presets.mac.env (see above)" >&2
+  exit 1
+fi
+QUANT="${SPEC%% *}"
+MMPROJ="${SPEC#* }"
+MODEL_DIR="models/qwen4-35b-a3b/$QUANT"
+say "preset model: $QUANT, mmproj: $MMPROJ"
 mkdir -p "$MODEL_DIR"
-for f in models/Qwen4-35B-A3B-UD-IQ4_XS-0000?-of-00002.gguf; do
+for f in models/Qwen4-35B-A3B-"$QUANT"-0000?-of-0000?.gguf; do
   [ -e "$f" ] || continue
   if [ -e "$MODEL_DIR/$(basename "$f")" ]; then
     say "skipping $f: $MODEL_DIR/$(basename "$f") already exists (not overwriting)"
@@ -91,9 +98,9 @@ for f in models/Qwen4-35B-A3B-UD-IQ4_XS-0000?-of-00002.gguf; do
   say "moving $f -> $MODEL_DIR/"
   mv -n "$f" "$MODEL_DIR/"
 done
-if ! scripts/download.sh --quant "$QUANT" --verify-only; then
-  say "model verification failed or incomplete (not fatal)"
-  todo "fetch/verify models: scripts/download.sh --quant $QUANT"
+if ! scripts/download.sh --quant "$QUANT" --mmproj "$MMPROJ" --verify-only; then
+  say "model files for the preset are missing or incomplete (not fatal)"
+  todo "fetch the preset's model: scripts/download.sh --quant $QUANT --mmproj $MMPROJ"
 fi
 
 say "step 6: GPU wired-memory limit"
