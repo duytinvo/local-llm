@@ -27,6 +27,7 @@ class StubLocal:
         self.in_flight = 0
         self.idle_s = None
         self.last_error = None
+        self.engine_status = {"configured": "strata", "in_use": "strata", "fallback_reason": None}
         self.ready_calls = 0
         self.fail: Exception | None = None
         self.during_wait = None  # async callable run as if waiting for a stop
@@ -285,7 +286,7 @@ async def test_status_json(router):
     assert s["problem"] is None
     assert set(s["remote"]) == {"url", "state", "last_check", "last_ok"}
     assert set(s["local"]) == {"state", "preset", "pid", "in_flight", "idle_s", "last_error",
-                               "problem"}
+                               "problem", "engine"}
     assert s["remote"]["url"] == router.cfg.remote_url
     assert s["local"]["preset"] == "long"
     assert s["routing_to"] == pick_backend(router.health.state)
@@ -326,7 +327,8 @@ async def test_upstream_4xx_passed_through(router, code):
 # ---- entry point -------------------------------------------------------------------
 
 import router.__main__ as entry  # noqa: E402
-from router.presets import MacPreset  # noqa: E402
+from router.engines import EngineError, make_engines  # noqa: E402
+from router.presets import MacPreset, check_files, local_problem  # noqa: E402
 
 
 def _preset(tmp_path, model=True, mmproj=True):
@@ -356,12 +358,12 @@ def test_check_files_names_first_missing(tmp_path, missing, name):
     p = _preset(tmp_path, model=missing.get("model", True), mmproj=missing.get("mmproj", True))
     cfg = _files_cfg(tmp_path, llama=missing.get("llama", True), key=missing.get("key", True))
     with pytest.raises(FileNotFoundError, match=name):
-        entry.check_files(p, cfg)
+        check_files(p, cfg)
 
 
 def test_check_files_ok(tmp_path):
     p = _preset(tmp_path)
-    assert entry.check_files(p, _files_cfg(tmp_path)) is p
+    assert check_files(p, _files_cfg(tmp_path)) is p
 
 
 def test_main_bad_config_exits_2(monkeypatch, capsys):
@@ -478,13 +480,80 @@ async def test_startup_reaps_pidfile_orphan(tmp_path, monkeypatch):
             orphan.kill(); orphan.wait()
 
 
+def _presets_file(tmp_path, preset):
+    presets = tmp_path / "presets.env"
+    presets.write_text(f"MODEL={preset.model}\nMMPROJ={preset.mmproj}\nENGRAM=gpu\n"
+                       "LONG_CTX=4096\nLONG_KV=q8_0\nLONG_MTP_N=0\n")
+    return presets
+
+
+def test_make_engines_strata_default(tmp_path):
+    p, f = make_engines(_files_cfg(tmp_path))
+    assert (p.name, f.name) == ("strata", "llama.cpp") and p.ready_timeout_s == 300.0
+    assert f.ready_timeout_s == _files_cfg(tmp_path).local_ready_timeout_s
+
+
+def test_make_engines_llama_only(tmp_path):
+    cfg = RouterConfig(**{**_files_cfg(tmp_path).__dict__, "local_engine": "llama.cpp"})
+    p, f = make_engines(cfg)
+    assert p.name == "llama.cpp" and f is None
+
+
+def test_strata_cmd_raises_engine_error_on_problem(tmp_path):
+    cfg = RouterConfig(**{**_files_cfg(tmp_path).__dict__,
+                          "strata_bin": tmp_path / "nope" / "strata"})
+    p, _ = make_engines(cfg)
+    with pytest.raises(EngineError, match="strata not found"):
+        p.cmd()
+
+
+def test_strata_cmd_writes_run_profile_and_env_has_key(tmp_path):
+    preset = _preset(tmp_path)
+    sbin, prof = tmp_path / "strata", tmp_path / "strata.json"
+    sbin.write_text("x")
+    prof.write_text(json.dumps({"strata_version": "v1", "args": ["--max-context", "1"]}))
+    cfg = RouterConfig(**{**_files_cfg(tmp_path).__dict__, "strata_bin": sbin,
+                          "strata_profile": prof, "presets_file": _presets_file(tmp_path, preset),
+                          "local_preset": "long"})
+    p, _ = make_engines(cfg)
+    cmd = p.cmd()
+    run = cfg.log_dir / "strata-run.json"
+    assert str(run) in cmd and KEY not in " ".join(cmd)
+    assert json.loads(run.read_text())["args"] == ["--max-context", "4096"]
+    assert p.env() == {"STRATA_API_KEY": KEY}
+
+
+def test_strata_env_missing_key_is_not_an_engine_error(tmp_path):
+    cfg = RouterConfig(**{**_files_cfg(tmp_path, key=False).__dict__})
+    p, _ = make_engines(cfg)
+    with pytest.raises(LocalServerError) as ei:
+        p.env()
+    assert not isinstance(ei.value, EngineError)
+
+
+async def test_status_has_engine_block(router, aiohttp_client):
+    client = await aiohttp_client(make_app(make_cfg(""), KEY, router.health, router.local))
+    s = await (await client.get("/router/status")).json()
+    assert set(s["local"]["engine"]) == {"configured", "in_use", "fallback_reason"}
+
+
+def test_local_problem_reports_strata_then_falls_back(tmp_path):
+    cfg = RouterConfig(**{**_files_cfg(tmp_path).__dict__,
+                          "strata_bin": tmp_path / "strata", "strata_profile": tmp_path / "p.json",
+                          "presets_file": _presets_file(tmp_path, _preset(tmp_path))})
+    (tmp_path / "strata").write_text("x")
+    assert local_problem(cfg) == (f"Strata profile not found: {tmp_path / 'p.json'} "
+                                  "(run scripts/setup_mac.sh) (falls back to llama.cpp)")
+
+
 async def test_status_shows_missing_local_files(router, aiohttp_client, tmp_path):
     p = _preset(tmp_path, mmproj=False)
     presets = tmp_path / "presets.env"
     presets.write_text(f"MODEL={p.model}\nMMPROJ={p.mmproj}\nENGRAM=gpu\n"
                        "LONG_CTX=4096\nLONG_KV=q8_0\nLONG_MTP_N=0\n")
     cfg = RouterConfig(**{**_files_cfg(tmp_path, llama=False).__dict__,
-                          "presets_file": presets, "local_preset": "long"})
+                          "presets_file": presets, "local_preset": "long",
+                          "local_engine": "llama.cpp"})
     client = await aiohttp_client(make_app(cfg, KEY, router.health, router.local))
     s = await (await client.get("/router/status")).json()
     assert "llama-server not found" in s["local"]["problem"]
@@ -528,3 +597,52 @@ def test_main_wires_flapping_protection(tmp_path, monkeypatch):
     h.state = "down"; assert still_wanted() is False
     assert len(h._down_listeners) == 2  # and the app's abort of in-flight remote requests
     assert app is not None
+
+
+@pytest.mark.parametrize("profile", ["{not json", json.dumps({"strata_version": "v1",
+                                                              "args": ["--foo", "1"]})])
+async def test_broken_strata_profile_falls_back_through_real_engines(tmp_path, profile):
+    """The real make_engines strata cmd and a real LocalServer: a Strata binary outside
+    the terminal/<v>/bin layout and a broken profile must end on llama.cpp, not a 503."""
+    import os
+    import sys
+
+    from router.local_server import LocalServer
+    from test_router_local import FAKE, _alive, free_port
+
+    preset = _preset(tmp_path)
+    sbin, prof = tmp_path / "strata", tmp_path / "strata.json"
+    sbin.write_text("#!/bin/sh\nexit 1\n")
+    prof.write_text(profile)
+    files_cfg = _files_cfg(tmp_path)
+    ls = files_cfg.llama_server  # runs the fake llama-server with the real argv
+    ls.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
+    os.chmod(ls, 0o755)
+    port = free_port()
+    cfg = RouterConfig(**{**files_cfg.__dict__, "strata_bin": sbin,
+                          "strata_profile": prof, "local_port": port,
+                          "presets_file": _presets_file(tmp_path, preset),
+                          "local_preset": "long"})
+    engine, fallback = make_engines(cfg)
+    s = LocalServer(port=port, idle_timeout_s=60, log_path=tmp_path / "logs" / "local.log",
+                    pid_path=tmp_path / "local.pid", stop_grace_s=1,
+                    engine=engine, fallback=fallback)
+    try:
+        assert await s.ensure_ready() is True
+        st = s.engine_status
+        assert st["configured"] == "strata" and st["in_use"] == "llama.cpp"
+        assert st["fallback_reason"].startswith("strata: ")
+        assert "Strata profile" in st["fallback_reason"]
+        pid = s.pid
+    finally:
+        await s.close()
+    assert not _alive(pid)
+
+
+def test_local_problem_reports_strata_and_llama_problems(tmp_path):
+    cfg = RouterConfig(**{**_files_cfg(tmp_path, llama=False).__dict__,
+                          "strata_bin": tmp_path / "nope",
+                          "presets_file": _presets_file(tmp_path, _preset(tmp_path))})
+    assert local_problem(cfg) == (
+        f"strata not found: {tmp_path / 'nope'} (falls back to llama.cpp); "
+        f"llama.cpp: llama-server not found: {tmp_path / 'llama-server'}")

@@ -18,7 +18,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 
 ```
  Mac app ──► router :8080 ──(3090 up)──► https://<linux-host>.<tailnet>.ts.net ──► llama-server :8080 (3090)
-                         └─(3090 down)─► llama-server :8081 (Metal, started on demand)
+                         └─(3090 down)─► Strata :8081 (Metal, started on demand; llama-server if Strata fails)
 ```
 
 ## Status
@@ -26,7 +26,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 | Sub-project | What | State |
 |---|---|---|
 | 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
-| 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max |
+| 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
 | 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | later, if the benchmarks justify it |
 
 Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
@@ -74,7 +74,8 @@ kill %1
 .venv/bin/python scripts/tune.py               # ~1–2 h; rewrites config/presets.env + docs/benchmarks.md
 
 scripts/install_service.sh    # systemd user service "llm" (preset fast), linger on: starts at boot
-scripts/expose.sh             # tailscale serve: https://<linux-host>.<tailnet>.ts.net/v1 (--off to remove)
+scripts/expose.sh             # tailscale serve: https://<linux-host>.<tailnet>.ts.net/v1
+                              # (--off removes it, but resets *every* tailscale serve config on the host)
 ```
 
 **Presets** (`config/presets.env`, written by the tuner; all use MTP depth 2 and q8_0 KV).
@@ -112,7 +113,7 @@ Apple silicon. `setup_mac.sh` is idempotent, bash 3.2-safe and never runs sudo: 
 any sudo commands (GPU wired-memory limit) as TODOs at the end.
 
 ```bash
-scripts/setup_mac.sh          # venv, llama.cpp (Metal), key, preset's model files, GPU limit, Tailscale check
+scripts/setup_mac.sh          # venv, llama.cpp (Metal), Strata, key, preset's model files, GPU limit, Tailscale check
 echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.env
 .venv/bin/python scripts/router_service.py install   # launchd agent: starts the router at login
 .venv/bin/python scripts/router_service.py status
@@ -132,6 +133,50 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   |---|---|---|---|---|
   | 91 / 78 | 139 | 114 tok/s, 20 s to first token | 84 tok/s, 82 s to first token | ~26 GiB |
 
+- **Local engine:** `LOCAL_ENGINE` in `config/router.env` is `strata` (default) or `llama.cpp`.
+  Other settings: `STRATA_BIN` (default `~/.local/bin/strata`), `STRATA_PROFILE` (default
+  `config/strata.mac.json`, generated and git-ignored) and `STRATA_READY_TIMEOUT_S` (300).
+  Strata counts as ready when `/health` returns 200 with `"loaded": true`.
+- **Strata setup:** step 5b of `setup_mac.sh` installs Strata (its `install.sh`, user-space)
+  if missing, fetches `mmproj-BF16.gguf` (checksum-verified) into the model folder, prepares
+  Strata's data from our model files, generates `config/strata.mac.json`, scrubs plain-text
+  keys from Strata's saved launch configs, and prints the Strata version. Failures there
+  are non-fatal: the router falls back to llama.cpp.
+- **Fallback to llama.cpp:** if Strata fails to start (exits while loading, isn't ready within
+  `STRATA_READY_TIMEOUT_S`, the binary or profile is missing, or the profile is stale after
+  `strata update`) or exits on its own after becoming ready, the router switches to
+  llama-server and stays on it until the router restarts. A missing key, a port in use or a
+  router shutdown don't trigger the switch. `/router/status` shows `local.engine`
+  (`configured`, `in_use`, `fallback_reason`), and `local.problem` names a Strata problem
+  with "(falls back to llama.cpp)".
+- **The key and Strata:** the key reaches Strata only through the `STRATA_API_KEY`
+  environment variable, never argv or a file the router writes. The run profile for each
+  start is `logs/strata-run.json` (mode 0600, no key).
+- **Updating Strata is manual:** run `strata update`, stop the router's local engine (e.g.
+  stop the router service), re-run `scripts/setup_mac.sh` (until then a version mismatch
+  makes the profile stale and the router falls back), then re-run the bench. The setup
+  skips preparing Strata while the local engine is running (two engines don't fit in
+  memory) and lists it as a to-do.
+- **Strata vs llama.cpp** (`bench.run`, 2026-12-10, back to back on the M5 Max, `long`
+  preset, UD-Q4_K_XL; Strata 0.1.77 with MTP `--spec 2`, int8 KV and vision off;
+  llama.cpp-metal f7c9e791e with the tuned winner above; details in `docs/benchmarks.md`):
+
+  | engine | code / prose tok/s | tool calls tok/s | ~32K-token doc | ~100K-token doc |
+  |---|---|---|---|---|
+  | Strata | 111 / 108 | 179 | 128 tok/s, 9 s to first token | 120 tok/s, 30 s to first token |
+  | llama.cpp | 102 / 87 | 150 | 100 tok/s, 22 s to first token | 86 tok/s, 79 s to first token |
+
+- **Strata helper CLI** (`.venv/bin/python -m router.strata …`; `setup_mac.sh` runs these,
+  but each can be run on its own):
+  - `check`: are the Strata binary and `config/strata.mac.json` present, and is the profile
+    current for the installed Strata (version and paths)?
+    Prints the problem and exits 1 if not.
+  - `generate --model-dir <dir> [--state-dir …] [--out …]`: rebuild the profile from
+    Strata's saved launch config for that model folder.
+  - `fetch-mmproj <model-dir>`: download and verify `mmproj-BF16.gguf` (Strata's picture
+    reader); a bad download is removed.
+  - `scrub-keys [--state-dir …]`: remove plain-text API keys from Strata's saved launch
+    configs.
 - **Status:** `curl -s 127.0.0.1:8080/router/status` shows remote health, local server
   state, and where requests are going. Every response carries an `X-Router-Backend:
   remote|local` header.
@@ -148,7 +193,12 @@ Results are appended to `bench/results/results.jsonl` and summarised in `docs/be
 
 ## Operate
 
-- **Tests:** `.venv/bin/pytest` (Linux-only `serve.sh` tests are skipped on macOS).
+- **Tests:** `.venv/bin/pytest -q`, or one file with `.venv/bin/pytest tests/test_router_app.py -q`.
+  No GPU or model is needed: the tests use stub servers in `tests/`. The `serve.sh` tests
+  run only on Linux, and the `setup_mac.sh` tests only where `/bin/bash` is 3.2.
+- **Contributing:** work goes on a `feat/…`, `fix/…` or `docs/…` branch and lands as a PR
+  into `master`. `CLAUDE.md` has the repo's rules and gotchas and an overview of how the
+  router works.
 - **Logs:** `logs/` (server, router, local server). On Linux the service logs to
   `journalctl --user -u llm -f`.
 - **Updating llama.cpp:** re-run the setup script, then `scripts/check_flags.sh`, then re-tune.

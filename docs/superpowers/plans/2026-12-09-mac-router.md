@@ -149,14 +149,15 @@ def test_build_args_mtp_and_engram_cpu(tmp_path):
     assert a[a.index("-c") + 1] == "131072" and a[a.index("--port") + 1] == "8081"
     assert a[a.index("--host") + 1] == "127.0.0.1"
     assert a[a.index("--spec-type") + 1] == "draft-mtp" and a[a.index("--spec-draft-n-max") + 1] == "2"
-    assert a[a.index("-ot") + 1] == "per_layer_token_embd=CPU" and "--no-mmap" in a
+    assert a[a.index("-ot") + 1] == "per_layer_token_embd=CPU" and a[a.index("-lm") + 1] == "none"
+    assert a[a.index("--lazy-mode") + 1] == "off"
     for flag in ("-ngl", "-fa", "--jinja", "--metrics", "--api-key-file", "--mmproj"):
         assert flag in a
 
 def test_build_args_fast_gpu_no_mtp(tmp_path):
     f = tmp_path / "p.env"; f.write_text(P.replace("ENGRAM=cpu", "ENGRAM=gpu"))
     a = build_args(load_preset(f, "fast", root=tmp_path), 8081, Path("/k"))
-    assert "--spec-type" not in a and "-ot" not in a and "--no-mmap" not in a
+    assert "--spec-type" not in a and "-ot" not in a and "-lm" not in a and "--no-mmap" not in a
 
 @pytest.mark.parametrize("bad", ["LONG_CTX=-1", "ENGRAM=ram", "LONG_KV="])
 def test_load_preset_rejects(tmp_path, bad):
@@ -184,7 +185,7 @@ def test_config_missing_files_gives_defaults(tmp_path):
 
 - [ ] **Step 2: Run** `.venv/bin/pytest tests/test_router_config.py -v` — Expected: FAIL (module not found).
 
-- [ ] **Step 3: Implement** `router/presets.py` and `router/config.py` (use `common.parse_env`; import `common` via `sys.path` insert of `ROOT/"scripts"` in `router/__init__.py` so `python -m router` works outside pytest). `build_args` emits, in order: `-m MODEL --mmproj MMPROJ -ngl 99 -c CTX -ctk KV -ctv KV -fa on --jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --host 127.0.0.1 --port PORT --api-key-file KEY --metrics`, then `--spec-type draft-mtp --spec-draft-n-max N` if `mtp_n > 0`, then `-ot per_layer_token_embd=CPU --no-mmap` if `engram == "cpu"`.
+- [ ] **Step 3: Implement** `router/presets.py` and `router/config.py` (use `common.parse_env`; import `common` via `sys.path` insert of `ROOT/"scripts"` in `router/__init__.py` so `python -m router` works outside pytest). `build_args` emits, in order: `-m MODEL --mmproj MMPROJ -ngl 99 -c CTX -ctk KV -ctv KV -fa on --jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --host 127.0.0.1 --port PORT --api-key-file KEY --metrics`, then `--spec-type draft-mtp --spec-draft-n-max N` if `mtp_n > 0`, then `-ot per_layer_token_embd=CPU -lm none` if `engram == "cpu"` (`-lm none` replaces `--no-mmap`, which llama.cpp removed in #28334), then `--lazy-mode off` always (its default streams tensors over 4 GiB from disk).
 
 - [ ] **Step 4: Create config files**
 

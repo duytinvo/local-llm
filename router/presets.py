@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from common import ROOT, parse_env
+from router import strata
 
 if TYPE_CHECKING:
     from router.config import RouterConfig
@@ -117,12 +118,20 @@ def download_spec(p: MacPreset, models_dir: Path = ROOT / "models" / "qwen4-35b-
 
 def local_problem(cfg: "RouterConfig") -> str | None:
     """Why the local server could not start right now (bad preset or missing files),
-    or None. Never raises; the API key is reported separately."""
+    or None. Never raises; the API key is reported separately. With Strata as the
+    engine, a Strata problem is reported first (llama.cpp would take over), followed by
+    a llama.cpp problem if there is one (then the fallback would fail too)."""
     try:
         check_files(load_preset(cfg.presets_file, cfg.local_preset), cfg, key=False)
+        llama = None
     except (OSError, ValueError) as e:
-        return str(e)
-    return None
+        llama = str(e)
+    if cfg.local_engine == "strata":
+        problem = strata.profile_problem(cfg)
+        if problem:
+            problem = f"{problem} (falls back to llama.cpp)"
+            return f"{problem}; llama.cpp: {llama}" if llama else problem
+    return llama
 
 
 def main(argv: list[str] | None = None) -> int:

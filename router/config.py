@@ -9,6 +9,9 @@ from typing import Mapping
 from common import KEY_PATH, ROOT, parse_env
 
 
+ENGINES = ("strata", "llama.cpp")
+
+
 @dataclass(frozen=True)
 class RouterConfig:
     router_port: int
@@ -28,6 +31,11 @@ class RouterConfig:
     health_up_confirm: int = 3
     # How long stopping the local server waits for its running requests.
     local_drain_timeout_s: float = 600.0
+    # Which engine serves locally; "llama.cpp" is also the fallback when Strata fails.
+    local_engine: str = "strata"
+    strata_bin: Path = Path.home() / ".local/bin/strata"
+    strata_profile: Path = ROOT / "config/strata.mac.json"
+    strata_ready_timeout_s: float = 300.0
 
 
 def _read(path: Path) -> dict[str, str]:
@@ -57,9 +65,13 @@ def load_config(
 ) -> RouterConfig:
     keys = ("ROUTER_PORT", "REMOTE_URL", "LOCAL_PORT", "LOCAL_PRESET", "IDLE_TIMEOUT_S",
             "HEALTH_INTERVAL_S", "HEALTH_FAILS_DOWN", "LOCAL_READY_TIMEOUT_S",
-            "HEALTH_UP_CONFIRM", "LOCAL_DRAIN_TIMEOUT_S", "LLAMA_SERVER", "LLM_KEY_FILE", "PRESETS_FILE", "LOG_DIR")
+            "HEALTH_UP_CONFIRM", "LOCAL_DRAIN_TIMEOUT_S", "LLAMA_SERVER", "LLM_KEY_FILE", "PRESETS_FILE", "LOG_DIR",
+            "LOCAL_ENGINE", "STRATA_BIN", "STRATA_PROFILE", "STRATA_READY_TIMEOUT_S")
     env = {**_read(env_file), **_read(local_file)}
     env.update({k: environ[k] for k in keys if k in environ})
+    engine = env.get("LOCAL_ENGINE", "strata").strip() or "strata"
+    if engine not in ENGINES:
+        raise ValueError(f"LOCAL_ENGINE={engine!r} is not one of strata, llama.cpp")
     return RouterConfig(
         router_port=_num(env, "ROUTER_PORT", "8080", int),
         remote_url=normalise_url(env.get("REMOTE_URL", "")),
@@ -76,4 +88,9 @@ def load_config(
         log_dir=Path(env["LOG_DIR"]) if env.get("LOG_DIR") else ROOT / "logs",
         health_up_confirm=_num(env, "HEALTH_UP_CONFIRM", "3", int),
         local_drain_timeout_s=_num(env, "LOCAL_DRAIN_TIMEOUT_S", "600", float),
+        local_engine=engine,
+        strata_bin=Path(env["STRATA_BIN"]) if env.get("STRATA_BIN") else Path.home() / ".local/bin/strata",
+        strata_profile=Path(env["STRATA_PROFILE"]) if env.get("STRATA_PROFILE")
+        else ROOT / "config/strata.mac.json",
+        strata_ready_timeout_s=_num(env, "STRATA_READY_TIMEOUT_S", "300", float),
     )

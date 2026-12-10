@@ -8,45 +8,76 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import os
+import re
 import signal
 import time
 from pathlib import Path
-from typing import AsyncIterator, Callable, Literal
+from typing import TYPE_CHECKING, AsyncIterator, Callable, Literal
 
-import common
+if TYPE_CHECKING:
+    from router.engines import Engine
 
 log = logging.getLogger(__name__)
 
 State = Literal["stopped", "starting", "ready", "stopping"]
 LOG_TAIL_LINES = 20
 HEALTH_POLL_S = 0.5
+GROUP_POLL_S = 0.05
+GROUP_KILL_WAIT_S = 5.0  # after SIGKILL, how long a process group may take to go
+# A Strata command line; the run-profile path identifies our own server.
+_STRATA_PROFILE_RE = re.compile(r" serve --profile (.+?) --host ")
 
 
 class LocalServerError(Exception):
     """Start failure; the message is user-facing (it goes into the 503 body)."""
 
 
+class EngineError(LocalServerError):
+    """A failure of the engine itself: counts for fallback."""
+
+
 class LocalServer:
     def __init__(
         self,
-        cmd_factory: Callable[[], list[str]],
+        cmd_factory: Callable[[], list[str]] | None = None,
+        *,
         port: int,
-        ready_timeout_s: float,
+        ready_timeout_s: float | None = None,
         idle_timeout_s: float,
         log_path: Path,
         pid_path: Path,
         stop_grace_s: float = 15.0,
         env: dict[str, str] | None = None,
         drain_timeout_s: float | None = None,
+        engine: Engine | None = None,
+        fallback: Engine | None = None,
     ) -> None:
-        """drain_timeout_s: how long a requested stop waits for in-flight requests
+        """Give either engine, or cmd_factory/ready_timeout_s/env for llama.cpp.
+
+        fallback: the engine to switch to, once and for this object's lifetime, when
+        the engine fails in a way that counts (EngineError at start, or an exit on its
+        own after it became ready).
+
+        drain_timeout_s: how long a requested stop waits for in-flight requests
         before terminating anyway (None: no limit). A hung llama-server would
         otherwise hold its lease, and so the stop, forever."""
+        from router.engines import Engine  # engines imports this module
+
+        if engine is None:
+            if cmd_factory is None:
+                raise TypeError("LocalServer needs an engine or a cmd_factory")
+            # Read through self, so cmd_factory and env can still be changed later.
+            engine = Engine("llama.cpp", lambda: self.cmd_factory(), lambda: dict(self.env),
+                            *(() if ready_timeout_s is None else (ready_timeout_s,)))
+        self._engine: Engine = engine
+        self._configured = engine.name
+        self._fallback = fallback
+        self._fallback_reason: str | None = None  # set once: the switch is one-way
         self.cmd_factory = cmd_factory
         self.port = port
-        self.ready_timeout_s = ready_timeout_s
         self.idle_timeout_s = idle_timeout_s
         self.log_path = Path(log_path)
         self.pid_path = Path(pid_path)
@@ -66,6 +97,9 @@ class LocalServer:
         self._draining = False
         self._watch_task: asyncio.Task | None = None
         self._closed = False
+        # The group of an engine that exited or was stopped but may not be gone yet:
+        # the next start waits for it, so two engines are never loaded at once.
+        self._old_pgid: int | None = None
 
     # ---- status -------------------------------------------------------------
 
@@ -93,6 +127,19 @@ class LocalServer:
     @property
     def last_error(self) -> str | None:
         return self._last_error
+
+    @property
+    def engine_status(self) -> dict:
+        return {"configured": self._configured, "in_use": self._engine.name,
+                "fallback_reason": self._fallback_reason}
+
+    @property
+    def ready_timeout_s(self) -> float:
+        return self._engine.ready_timeout_s
+
+    @ready_timeout_s.setter
+    def ready_timeout_s(self, value: float) -> None:
+        self._engine = dataclasses.replace(self._engine, ready_timeout_s=value)
 
     @property
     def base_url(self) -> str:
@@ -213,15 +260,54 @@ class LocalServer:
                 with contextlib.suppress(BaseException):
                     await task
         await self._stop(drain=False)
+        # A watcher whose engine exited may still be waiting for its group to go.
+        watch, self._watch_task = self._watch_task, None
+        if watch is not None and not watch.done():
+            watch.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watch
 
     # ---- internals ------------------------------------------------------------
 
     async def _start(self) -> None:
+        """One single-flight start: the engine in use, then (once) the fallback, so all
+        waiters of this start are served by whichever comes up."""
+        try:
+            try:
+                await self._launch(self._engine)
+            except EngineError as e:
+                if not self._switch_to_fallback(str(e)):
+                    raise
+                try:
+                    await self._launch(self._engine)
+                except LocalServerError as e2:
+                    self._last_error = (f"{self._fallback_reason}\n"
+                                        f"fallback {self._engine.name} also failed: {e2}")
+                    raise LocalServerError(self._last_error) from e2
+        finally:
+            self._start_task = None
+
+    def _switch_to_fallback(self, reason: str) -> bool:
+        """Switch the engine in use to the fallback (once). False if none is left."""
+        if self._fallback is None or self._fallback_reason is not None:
+            return False
+        self._fallback_reason = f"{self._engine.name}: {reason}"
+        log.warning("local engine %s failed; falling back to %s: %s",
+                    self._engine.name, self._fallback.name, self._fallback_reason)
+        self._engine = self._fallback
+        return True
+
+    async def _launch(self, engine: Engine) -> None:
+        """Start `engine` and wait until ready; on failure leave nothing running."""
         self._state = "starting"
         proc: asyncio.subprocess.Process | None = None
         try:
+            await self._wait_old_group(engine)
             try:
-                cmd = self.cmd_factory()
+                cmd = engine.cmd()
+                env = engine.env()
+            except LocalServerError:
+                raise
             except Exception as e:
                 raise LocalServerError(str(e)) from e
             await self.reap_orphan()
@@ -235,13 +321,14 @@ class LocalServer:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=log_fh,
                     stderr=asyncio.subprocess.STDOUT, start_new_session=True,
-                    env={**os.environ, **self.env},
+                    env={**os.environ, **env},
                 )
             self._proc = proc
             self.pid_path.parent.mkdir(parents=True, exist_ok=True)
-            self.pid_path.write_text(f"{proc.pid}\n{' '.join(cmd)}\n")
+            # pid, command, process group (its own: start_new_session)
+            self.pid_path.write_text(f"{proc.pid}\n{' '.join(cmd)}\n{proc.pid}\n")
 
-            await self._wait_healthy(proc)
+            await self._wait_healthy(proc, engine)
         except BaseException as e:
             if proc is not None:
                 await self._terminate(proc)
@@ -253,7 +340,7 @@ class LocalServer:
                 if proc is not None:
                     msg = f"{msg}\n{self._log_tail()}"
                 self._last_error = msg
-                raise LocalServerError(msg) from (e.__cause__ or None)
+                raise type(e)(msg) from (e.__cause__ or None)  # an EngineError stays one
             if isinstance(e, Exception):
                 self._last_error = f"local server failed to start: {e}"
                 raise LocalServerError(self._last_error) from e
@@ -262,38 +349,44 @@ class LocalServer:
             self._state = "ready"
             self._last_error = None
             self._last_used = time.monotonic()
-            self._watch_task = asyncio.create_task(self._watch(proc))
-        finally:
-            self._start_task = None
+            self._watch_task = asyncio.create_task(self._watch(proc, engine))
 
-    async def _wait_healthy(self, proc: asyncio.subprocess.Process) -> None:
+    async def _wait_healthy(self, proc: asyncio.subprocess.Process, engine: Engine) -> None:
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.ready_timeout_s
+        deadline = loop.time() + engine.ready_timeout_s
         exited = asyncio.ensure_future(proc.wait())
         try:
             while True:
                 if exited.done():
-                    raise LocalServerError(
+                    raise EngineError(
                         f"local server exited during load (exit code {proc.returncode})")
-                if await asyncio.to_thread(common.is_healthy, self.base_url):
+                if await asyncio.to_thread(engine.is_ready, self.base_url):
                     return
                 remaining = deadline - loop.time()
                 if remaining <= 0:
-                    raise LocalServerError(
-                        f"local server not ready after {self.ready_timeout_s:g}s")
+                    raise EngineError(
+                        f"local server not ready after {engine.ready_timeout_s:g}s")
                 await asyncio.wait({exited}, timeout=min(HEALTH_POLL_S, remaining))
         finally:
             exited.cancel()
 
-    async def _watch(self, proc: asyncio.subprocess.Process) -> None:
+    async def _watch(self, proc: asyncio.subprocess.Process, engine: Engine) -> None:
         rc = await proc.wait()
         if self._proc is proc and self._state == "ready":
+            _killpg(proc.pid, signal.SIGKILL)  # what it left behind in its group
+            self._old_pgid = proc.pid  # a start meanwhile waits until it is gone
             self._proc = None
             self._state = "stopped"
             self.pid_path.unlink(missing_ok=True)
-            self._last_error = (f"local server exited unexpectedly (exit code {rc})\n"
-                                f"{self._log_tail()}")
+            tail = self._log_tail()
+            self._last_error = (f"local server ({engine.name}) exited unexpectedly "
+                                f"(exit code {rc})\n{tail}")
             log.warning("%s", self._last_error)
+            if not self._closed:  # the next start uses the fallback
+                self._switch_to_fallback(f"exited unexpectedly (exit code {rc})\n{tail}")
+            # Forget the group once gone, so a reused pgid is never mistaken for it.
+            if await _wait_group_gone(proc.pid, GROUP_KILL_WAIT_S) and self._old_pgid == proc.pid:
+                self._old_pgid = None
 
     async def _drain(self) -> None:
         while self._in_flight > 0:
@@ -326,31 +419,55 @@ class LocalServer:
                 self._stop_task = None
 
     async def _terminate(self, proc: asyncio.subprocess.Process) -> None:
-        """SIGTERM the process group, SIGKILL after stop_grace_s, reap."""
-        if proc.returncode is None:
-            _killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), self.stop_grace_s)
-            except asyncio.TimeoutError:
-                _killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        """SIGTERM the process group; within stop_grace_s the leader must be reaped and
+        the whole group gone, else SIGKILL the group and wait for that (5 s more)."""
+        pgid = proc.pid  # start_new_session: the leader's pid is the group id
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.stop_grace_s
+        _killpg(pgid, signal.SIGTERM)  # even if the leader is gone: its children may not be
+        try:
+            await asyncio.wait_for(proc.wait(), self.stop_grace_s)
+        except asyncio.TimeoutError:
+            _killpg(pgid, signal.SIGKILL)
+            await proc.wait()
+        if not await _end_group(pgid, max(deadline - loop.time(), 0.0)):
+            self._old_pgid = pgid  # the next start must not overlap it
+
+    async def _wait_old_group(self, engine: Engine) -> None:
+        """Before spawning: the previous engine's (already SIGKILLed) process group must
+        be gone. If it is not, refuse: a plain LocalServerError, not the new engine's fault."""
+        pgid = self._old_pgid
+        if pgid is None:
+            return
+        if not await _wait_group_gone(pgid, GROUP_KILL_WAIT_S):
+            raise LocalServerError(
+                f"previous local server (process group {pgid}) is still running after "
+                f"SIGKILL; not starting {engine.name}")
+        self._old_pgid = None
 
     async def reap_orphan(self) -> None:
-        """Stop our own llama-server left behind by a previous router (pidfile).
+        """Stop our own local server left behind by a previous router (pidfile).
 
         Called at router startup and before each start; a no-op without a pidfile or
-        when the pid no longer runs the recorded command."""
+        when the pid no longer runs the recorded command. The pidfile is "pid\ncmd\n"
+        plus, since engines, "pgid\n": then the whole group is stopped."""
         try:
-            pid_s, cmd = self.pid_path.read_text().split("\n", 1)
-            pid, cmd = int(pid_s), cmd.strip()
+            lines = self.pid_path.read_text().split("\n")
+            pid, cmd = int(lines[0]), lines[1].strip() if len(lines) > 1 else ""
+            pgid = int(lines[2]) if len(lines) > 2 and lines[2].strip() else None
         except (OSError, ValueError):
             return
-        if cmd and await _command_of(pid) == cmd:
-            log.warning("stopping orphan local server pid %d", pid)
-            _kill(pid, signal.SIGTERM)
-            if not await _wait_gone(pid, cmd, self.stop_grace_s):
-                _kill(pid, signal.SIGKILL)
-                await _wait_gone(pid, cmd, 5.0)
+        if cmd and _same_server(await _command_of(pid), cmd):
+            if pgid is not None and _getpgid(pid) == pgid:
+                log.warning("stopping orphan local server pid %d (group %d)", pid, pgid)
+                _killpg(pgid, signal.SIGTERM)
+                await _end_group(pgid, self.stop_grace_s)
+            else:
+                log.warning("stopping orphan local server pid %d", pid)
+                _kill(pid, signal.SIGTERM)
+                if not await _wait_gone(pid, cmd, self.stop_grace_s):
+                    _kill(pid, signal.SIGKILL)
+                    await _wait_gone(pid, cmd, 5.0)
         self.pid_path.unlink(missing_ok=True)
 
     async def _port_answers(self) -> bool:
@@ -382,6 +499,55 @@ def _killpg(pgid: int, sig: int) -> None:
         os.killpg(pgid, sig)
 
 
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # not ours (any more): nothing we can stop
+        return False
+    return True
+
+
+async def _wait_group_gone(pgid: int, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while _group_alive(pgid):
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(GROUP_POLL_S)
+    return True
+
+
+async def _end_group(pgid: int, grace: float) -> bool:
+    """Wait up to grace for the (already signalled) group to go; then SIGKILL it and wait
+    GROUP_KILL_WAIT_S more. True if the group is gone."""
+    if await _wait_group_gone(pgid, grace):
+        return True
+    _killpg(pgid, signal.SIGKILL)
+    if await _wait_group_gone(pgid, GROUP_KILL_WAIT_S):
+        return True
+    log.error("process group %d still alive after SIGKILL", pgid)
+    return False
+
+
+def _getpgid(pid: int) -> int | None:
+    try:
+        return os.getpgid(pid)
+    except (ProcessLookupError, PermissionError):
+        return None
+
+
+def _same_server(actual: str | None, recorded: str) -> bool:
+    """Is `actual` (from ps) the server started as `recorded`? Exact, or for Strata (whose
+    ~/.local/bin/strata is a launcher, so argv[0] differs) the same run profile."""
+    if actual is None:
+        return False
+    if actual == recorded:
+        return True
+    m = _STRATA_PROFILE_RE.search(recorded)
+    return m is not None and " serve --profile " in actual and m.group(1) in actual
+
+
 def _kill(pid: int, sig: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, sig)
@@ -398,7 +564,7 @@ async def _command_of(pid: int) -> str | None:
 async def _wait_gone(pid: int, cmd: str, timeout: float) -> bool:
     """Wait until `pid` no longer runs `cmd` (exited, zombie, or reused)."""
     deadline = time.monotonic() + timeout
-    while await _command_of(pid) == cmd:
+    while _same_server(await _command_of(pid), cmd):
         if time.monotonic() >= deadline:
             return False
         await asyncio.sleep(0.1)
