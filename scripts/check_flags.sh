@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLAMA_SERVER="${LLAMA_SERVER:-$ROOT/llama.cpp/build/bin/llama-server}"
 
-REQUIRED=(--override-tensor --no-mmap --n-cpu-moe --spec-type draft-mtp
+REQUIRED=(--override-tensor --load-mode --lazy-mode --n-cpu-moe --spec-type draft-mtp
           --spec-draft-n-max --flash-attn --jinja --mmproj --api-key-file --metrics)
 OPTIONAL=(--moe-cache-mib --reasoning)
 

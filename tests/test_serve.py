@@ -50,8 +50,12 @@ def test_fast_dry_run_core_args(presets):
     assert val(t, "-fa") == "on"
     assert val(t, "--host") == "127.0.0.1" and val(t, "--port") == "8080"
     assert val(t, "--temp") == "1.0" and val(t, "--top-k") == "20"
-    for flag in ["--no-mmap", "--jinja", "--metrics", "--mmproj", "--api-key-file"]:
+    for flag in ["--jinja", "--metrics", "--mmproj", "--api-key-file"]:
         assert flag in t
+    # engram table must be fully resident: no mmap, no on-demand disk reads
+    assert val(t, "--load-mode") == "none"
+    assert val(t, "--lazy-mode") == "off"
+    assert "--no-mmap" not in t  # removed upstream (llama.cpp #28334)
 
 
 def test_no_mtp_or_cache_flags_when_zero(presets):

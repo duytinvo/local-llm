@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / "scripts" / "check_flags.sh"
 
 ALL_FLAGS = [
-    "--override-tensor", "--no-mmap", "--n-cpu-moe", "--spec-type", "draft-mtp",
+    "--override-tensor", "--load-mode", "--lazy-mode", "--n-cpu-moe", "--spec-type", "draft-mtp",
     "--spec-draft-n-max", "--flash-attn", "--jinja", "--mmproj", "--api-key-file",
     "--metrics", "--moe-cache-mib", "--reasoning",
 ]
@@ -32,9 +32,9 @@ def test_all_present_passes(tmp_path):
 
 
 def test_required_missing_fails(tmp_path):
-    r = run(fake_server(tmp_path, [f for f in ALL_FLAGS if f != "--no-mmap"]))
+    r = run(fake_server(tmp_path, [f for f in ALL_FLAGS if f != "--lazy-mode"]))
     assert r.returncode == 1
-    assert "MISSING   --no-mmap" in r.stdout
+    assert "MISSING   --lazy-mode" in r.stdout
 
 
 def test_optional_absent_still_passes(tmp_path):

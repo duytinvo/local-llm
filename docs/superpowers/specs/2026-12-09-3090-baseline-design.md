@@ -52,7 +52,7 @@ RTX 3090 24 GB (sm_86, driver 580.95, CUDA 13 capable); 62 GB RAM; 24 threads; U
 |---|---|
 | Engine | llama.cpp `llama-server`, latest master, native CUDA build for sm_86 |
 | Model | `unsloth/Qwen4-35B-A3B-GGUF` **UD-IQ4_XS** (2 shards, ~32 GB) + `mmproj-F16.gguf` |
-| Engram placement | `-ot per_layer_token_embd=CPU` + `--no-mmap` (fully RAM-resident) |
+| Engram placement | `-ot per_layer_token_embd=CPU` + `--load-mode none --lazy-mode off` (fully RAM-resident; `--no-mmap` was removed upstream in llama.cpp #28334) |
 | Everything else | On GPU: `-ngl 99`, `--n-cpu-moe` 0 unless a preset's context requires more |
 | Speculative decoding | MTP depth ∈ {0, 1, 2}, chosen per preset by the tuner |
 | Bind | `127.0.0.1:8080`, API key required |
@@ -65,7 +65,7 @@ The first step after building llama.cpp is a check script (`scripts/check_flags.
 greps `llama-server --help` for each flag this design relies on and prints
 present/missing:
 
-`-ot`/`--override-tensor`, `--no-mmap`, `--n-cpu-moe`, `--spec-type` (value `draft-mtp`),
+`-ot`/`--override-tensor`, `--load-mode`, `--lazy-mode`, `--n-cpu-moe`, `--spec-type` (value `draft-mtp`),
 `--spec-draft-n-max`, `-fa`, `--jinja`, `--mmproj`, `--api-key-file`, `--metrics`,
 `--moe-cache-mib`, `--reasoning`.
 

@@ -56,7 +56,7 @@ done
 ARGS=(
   -m "$MODEL" --mmproj "$MMPROJ"
   -ngl 99 --n-cpu-moe "$N_CPU_MOE"
-  -ot "per_layer_token_embd=CPU" --no-mmap
+  -ot "per_layer_token_embd=CPU" --load-mode none --lazy-mode off
   -c "$CTX" -ctk "$KV" -ctv "$KV"
   -fa on --jinja
   --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
