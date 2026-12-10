@@ -56,10 +56,12 @@ def _when(ts: str) -> str:
 def _cell(r: dict | None) -> str:
     if r is None:
         return "—"
-    if not r.get("ok") or r.get("decode_tps") is None or r.get("ttft_s") is None:
+    if not r.get("ok") or r.get("ttft_s") is None:
         return "✗"
     ttft = r["ttft_s"]
-    cell = f"{r['decode_tps']} / {ttft:.1f} s" if ttft >= 1 else f"{r['decode_tps']} / {ttft:.2f} s"
+    # A passing run can lack a decode rate (e.g. a tool call sent as one chunk).
+    decode = _fmt(r.get("decode_tps"))
+    cell = f"{decode} / {ttft:.1f} s" if ttft >= 1 else f"{decode} / {ttft:.2f} s"
     if r["workload"] in LONG_WORKLOADS and r.get("prefill_tps"):
         cell += f" ({r['prefill_tps']:,.0f} tok/s read)"
     return cell

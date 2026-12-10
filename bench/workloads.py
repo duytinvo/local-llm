@@ -47,6 +47,8 @@ class Workload:
     max_tokens: int = 512
     tools: list | None = None
     check: Callable[[str, str | None, str], bool] = field(default=_nonempty)
+    # Fewest prompt tokens the server must report, so a truncated document fails the run.
+    min_prompt_tokens: int | None = None
 
     def messages(self, nonce: str) -> list[dict]:
         # Unique prefix per run defeats server-side prompt caching, so prefill is measured.
@@ -87,6 +89,9 @@ WORKLOADS: dict[str, Workload] = {
         tools=[WEATHER_TOOL],
         check=_weather_call,
     ),
-    "long32k": Workload("long32k", lambda: make_document(32_000) + _SUMMARIZE),
-    "long100k": Workload("long100k", lambda: make_document(100_000) + _SUMMARIZE),
+    # Measured: ~30,900 and ~96,450 prompt tokens on Qwen4.
+    "long32k": Workload("long32k", lambda: make_document(32_000) + _SUMMARIZE,
+                        min_prompt_tokens=28_000),
+    "long100k": Workload("long100k", lambda: make_document(100_000) + _SUMMARIZE,
+                         min_prompt_tokens=90_000),
 }

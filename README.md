@@ -1,15 +1,16 @@
 # local-llm
 
 A private, OpenAI-compatible LLM endpoint for a local assistant: **Qwen4-35B-A3B**
-(MoE, ~3B active, vision) served by Strata (3090) or llama.cpp (Mac, and the 3090 rollback
-engine), tuned for decode speed.
+(MoE, ~3B active, vision) served by Strata on both machines, with llama.cpp as the fallback
+(and the 3090's rollback engine), tuned for decode speed.
 
 - **Linux / RTX 3090 (24 GB)**: the main server, running Strata since 2026-12-10 (llama.cpp
   is the rollback engine). UD-IQ4_XS, 196608-token context, MTP speculative decoding. Exposed
   to your tailnet over HTTPS.
 - **MacBook (M5 Max, 64 GB)**: a router on `127.0.0.1:8080` that forwards to the 3090 when
-  it is reachable. When it isn't, the router starts a local llama-server (Metal) on demand
-  and stops it again once the 3090 is back, or after it has been idle.
+  it is reachable. When it isn't, the router starts a local engine on demand (Strata on Metal,
+  falling back to llama-server) and stops it again once the 3090 is back, or after it has been
+  idle.
 
 Apps on either machine use the same endpoint and never need to know which backend answered:
 
@@ -45,17 +46,37 @@ model = client.models.list().data[0].id          # the GGUF name; differs per ma
 r = client.chat.completions.create(
     model=model,
     messages=[{"role": "user", "content": "Hello"}],
-    # extra_body=<THINKING_OFF_JSON>,            # see "Thinking off" below
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},   # thinking off; see below
 )
 print(r.choices[0].message.content)
 ```
 
-Streaming, tool calls and images (`image_url` content parts) all work the same way.
+Streaming, tool calls and images (`image_url` content parts) all work the same way. Other
+apps (chat UIs, editors, agents) use the same three things: pick "OpenAI-compatible", then
+enter the base URL `http://127.0.0.1:8080/v1`, the key and the model id from `/v1/models`.
+
+**From the shell.** This sends the key through a header file, so it stays out of argv and
+shell history:
+
+```bash
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/local-llm/key)") \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"local","messages":[{"role":"user","content":"What is 17*23?"}],
+       "chat_template_kwargs":{"enable_thinking":false}}'
+```
+
+**First request after an idle period.** On the Mac, the router starts the local engine on
+the first request and stops it after `IDLE_TIMEOUT_S` (600 s) without requests. That first
+request waits for the engine to load: about 10–30 s for Strata, more on a cold disk. To load
+it ahead of time, send any small request (the curl above will do). Then
+`curl -s 127.0.0.1:8080/router/status` shows `"state": "ready"` under `local`.
 
 **Thinking off:** `scripts/detect_thinking.py` finds the request field that turns Qwen's
 thinking off and writes it as `THINKING_OFF_JSON=...` to `config/client.$(hostname -s).env`
 (falling back to `config/client.env`). Merge that JSON into the request body (in the
-OpenAI SDK, `extra_body=`).
+OpenAI SDK, `extra_body=`). On both machines today it is
+`{"chat_template_kwargs":{"enable_thinking":false}}`, the value used above.
 
 ## Linux / 3090 setup
 
@@ -84,7 +105,7 @@ Decode speeds were measured on the 3090 with llama.cpp f7c9e791e (details in `do
 
 | preset | context | expert layers on CPU | code / prose tok/s | ~97K-token doc | for |
 |---|---|---|---|---|---|
-| `fast` | 32K | 0 | 193 / 143 | n/a | everyday chat and code (service default) |
+| `fast` | 32K | 0 | 193 / 143 | n/a | everyday chat and code (rollback default) |
 | `long` | 128K | 7 | 141 / 102 | 132 tok/s, 55 s to first token | documents, codebases |
 | `max` | 192K | 11 | 123 / 92 | 120 tok/s, 65 s to first token | very large inputs |
 
@@ -96,6 +117,8 @@ fine but crashed later with CUDA OOM on new request shapes.
   `scripts/lib_llm.sh` holds the shared parser and unit renderer.
 - Logs: `journalctl --user -u llm -f`; Strata also writes `logs/strata-service.log`.
 - Restart: `systemctl --user restart llm`. `Restart=always` brings it back after a crash.
+- Stop: `systemctl --user stop llm`. `Restart=always` doesn't undo an explicit stop. It
+  starts again at boot, or with `systemctl --user start llm`.
 - Watchdog: if Strata reports `loaded: false` for 30 s after its first load, the service
   exits 3 and systemd restarts it.
 - Binds `127.0.0.1` only and always requires the key.
@@ -133,6 +156,32 @@ within +-6% of Strata at 128K, hence a single preset.
   `ENGINE=llama.cpp`), then `scripts/strata_eval.sh --only S5 --skip-sweep`.
 - **Upgrades:** Strata stays pinned. Run the pack check, smoke test and bench before serving
   a new version. Full evaluation: `docs/strata-eval.md`.
+
+## Strata on the 3090 (evaluation)
+
+Sub-project 1c measured upstream Strata v0.2.29 (3f72fa282) against the tuned llama.cpp
+presets above, with the same harness, workloads and UD-IQ4_XS weights. Full report and
+recommendation: `docs/strata-eval.md`; generated summary: `bench/results/strata-summary.md`.
+
+| UD-IQ4_XS, MTP spec 3 / min-p 0.35 | llama.cpp | Strata | ratio |
+|---|---|---|---|
+| code / prose tok/s at 32K (`fast`) | 193.2 / 143.0 | 267.0 / 202.9 | 1.38× / 1.42× |
+| ~97K-token doc at 128K (`long`): decode | 132.4 tok/s | 260.0 tok/s | 1.96× |
+| ~97K-token doc at 128K (`long`): time to first token | 55.2 s | 24.0 s | 0.43× |
+| quality (35 scored prompts) | 94.3% | 94.3% | same |
+
+Tool calls, streaming and vision (on the CPU) pass. Peak VRAM 23,597 MiB (about 23 GiB) at 128K, and Strata
+itself never swapped. Single runs vary by about ±10%. Strata's pack stores 272 small tensors
+as BF16 instead of the GGUF's types (experts, attention, embedding and head are unchanged);
+the spec accepts these as matched.
+
+```bash
+scripts/setup_strata.sh       # pinned upstream build (sm_86), UD-IQ3_XXS download, packs + type check
+scripts/serve_strata.sh UD-IQ4_XS --ctx 32768   # manual run on 127.0.0.1:8081 (stop llm first)
+scripts/strata_eval.sh        # the whole evaluation; takes llm (and the tailnet) offline, then restores it
+```
+
+Since 2026-12-10 `llm.service` runs Strata (see "Strata on the 3090" above); llama.cpp stays installed for rollback.
 
 ## Mac setup
 
@@ -184,15 +233,25 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   makes the profile stale and the router falls back), then re-run the bench. The setup
   skips preparing Strata while the local engine is running (two engines don't fit in
   memory) and lists it as a to-do.
-- **Strata vs llama.cpp** (`bench.run`, 2026-12-10, back to back on the M5 Max, `long`
-  preset, UD-Q4_K_XL; Strata 0.1.77 with MTP `--spec 2`, int8 KV and vision off;
-  llama.cpp-metal f7c9e791e with the tuned winner above; details in `docs/benchmarks.md`):
-
-  | engine | code / prose tok/s | tool calls tok/s | ~32K-token doc | ~100K-token doc |
-  |---|---|---|---|---|
-  | Strata | 111 / 108 | 179 | 128 tok/s, 9 s to first token | 120 tok/s, 30 s to first token |
-  | llama.cpp | 102 / 87 | 150 | 100 tok/s, 22 s to first token | 86 tok/s, 79 s to first token |
-
+- **Engine comparison:** Strata, llama.cpp and Ollama (GGUF and MLX) were benchmarked back to
+  back on the M5 Max (`long` preset, thinking off, `run=ollama-comparison`). The numbers are
+  in [`docs/benchmarks.md`](docs/benchmarks.md), under the `MacBook-Pro.local` summary.
+- **Ollama for the bench** (not a router engine). Setup notes from the comparison:
+  - **Model file:** Ollama rejects our split GGUF ("has 1 shards, expected 2"). Merge it once
+    with `llama.cpp/build/bin/llama-gguf-split --merge <first part> <out>.gguf`. Build that
+    tool with `cmake --build build --target llama-gguf-split` in `llama.cpp/`, because
+    `setup_mac.sh` only builds `llama-server`.
+  - **Server:** the comparison ran `OLLAMA_HOST=127.0.0.1:11434 OLLAMA_FLASH_ATTENTION=1
+    OLLAMA_KV_CACHE_TYPE=q8_0 ollama serve`, which applied to both Ollama rows. Ollama at its
+    defaults may give different numbers.
+  - **Context:** set `PARAMETER num_ctx 131072` (and `temperature 0`) in the Modelfile. Otherwise the long-document
+    tests are cut short, and the harness now fails them for it.
+  - **Thinking off:** pass `--extra-body '{"reasoning_effort":"none"}'`. `think: false` and
+    `chat_template_kwargs` don't turn it off on the OpenAI endpoint. Ollama streams
+    thinking output as `reasoning`.
+  - **Model id:** Ollama lists models with a `:latest` suffix, so use
+    `--model <name>:latest`.
+  - **MLX build:** `qwen4:35b-a3b-nvfp4`, which runs on Ollama's MLX runner.
 - **Strata helper CLI** (`.venv/bin/python -m router.strata …`; `setup_mac.sh` runs these,
   but each can be run on its own):
   - `check`: are the Strata binary and `config/strata.mac.json` present, and is the profile
@@ -207,6 +266,33 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
 - **Status:** `curl -s 127.0.0.1:8080/router/status` shows remote health, local server
   state, and where requests are going. Every response carries an `X-Router-Backend:
   remote|local` header.
+- **Watch the local engine:** Strata comes with a live terminal dashboard. Run it while the
+  router's local engine is up. It passes the key through an environment variable, never argv:
+
+  ```bash
+  STRATA_MONITOR_KEY="$(cat ~/.config/local-llm/key)" ~/.local/bin/strata monitor \
+    --url http://127.0.0.1:8081 --credential-env STRATA_MONITOR_KEY
+  ```
+
+  - **Views:** `1`–`6` switch views (Overview, Serving, Requests, Engine, Hardware, Logs),
+    `r` refreshes and `q` quits.
+  - **Snapshot:** `--once` prints one snapshot instead of the dashboard (`--json` for
+    machine-readable output).
+  - **When it shows nothing:** it watches Strata on `LOCAL_PORT` (8081) directly. When the
+    engine is stopped (idle, or the 3090 is up) it can't connect. After a fallback to
+    llama-server there is no Strata to watch; use `/router/status` and `logs/` instead.
+- **Turn the local model off:**
+  - **Do nothing:** the router stops the engine by itself after `IDLE_TIMEOUT_S` (600 s)
+    with no requests.
+  - **Stop the engine now, keep the router:**
+    `launchctl kickstart -k gui/$(id -u)/com.local-llm.router` restarts the router.
+    Shutting down stops the engine cleanly. The router comes back on `:8080` with the engine
+    stopped, and the next request starts it again. This also clears a sticky fallback to
+    llama.cpp.
+  - **Turn everything off:** `.venv/bin/python scripts/router_service.py uninstall` stops the
+    router and its engine, and keeps it from starting at login. `install` turns it back on.
+  - **Don't kill the Strata process directly.** The router counts an engine exit it didn't
+    ask for as a Strata failure and switches to llama-server until the router restarts.
 
 ## Benchmark any endpoint
 

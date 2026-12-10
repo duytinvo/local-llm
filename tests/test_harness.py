@@ -1,5 +1,8 @@
 import json
 
+import pytest
+from openai.types.chat import ChatCompletionChunk
+
 from bench import harness
 from bench.workloads import WORKLOADS, make_document
 
@@ -77,6 +80,173 @@ def test_append_record(tmp_path):
     assert [json.loads(line)["a"] for line in p.read_text().splitlines()] == [1, 2]
 
 
+# --- fake OpenAI client (no server needed) -------------------------------------------
+
+def _chunk(delta=None, usage=None):
+    d = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m",
+         "choices": [] if delta is None else [{"index": 0, "delta": delta, "finish_reason": None}]}
+    if usage is not None:
+        d["usage"] = usage
+    return ChatCompletionChunk.model_validate(d)
+
+
+def _usage(prompt, completion=1):
+    return {"prompt_tokens": prompt, "completion_tokens": completion,
+            "total_tokens": prompt + completion}
+
+
+class FakeClient:
+    """client.chat.completions.create(**kw) -> iter(chunks); client.models.list().data -> ids.
+
+    models_used records the `model` kwarg of every create() call."""
+
+    def __init__(self, chunks, model_ids=("fake-model",)):
+        self._chunks = list(chunks)
+        self.models_used: set[str] = set()
+        outer = self
+
+        class _Completions:
+            def create(self, **kw):
+                outer.models_used.add(kw["model"])
+                return iter(list(outer._chunks))
+
+        class _Chat:
+            completions = _Completions()
+
+        class _Models:
+            def list(self):
+                return type("Page", (), {"data": [type("M", (), {"id": i})() for i in model_ids]})()
+
+        self.chat = _Chat()
+        self.models = _Models()
+
+
+# --- Task 1: truncation check ---------------------------------------------------------
+
+def test_long_workloads_declare_floors():
+    assert WORKLOADS["long32k"].min_prompt_tokens == 28_000
+    assert WORKLOADS["long100k"].min_prompt_tokens == 90_000
+    assert all(WORKLOADS[w].min_prompt_tokens is None for w in ("code", "prose", "tool"))
+
+
+def test_prompt_problem_floor():
+    wl = WORKLOADS["long32k"]
+    assert harness.prompt_problem(wl, 30_902) is None
+    assert harness.prompt_problem(wl, 28_000) is None
+    assert harness.prompt_problem(wl, 27_999) == "prompt truncated: 27999 < 28000 tokens"
+    assert harness.prompt_problem(WORKLOADS["code"], None) is None
+
+
+def test_prompt_problem_zero_counts_as_missing():
+    assert "no prompt_tokens" in harness.prompt_problem(WORKLOADS["long100k"], 0)
+    assert "no prompt_tokens" in harness.prompt_problem(WORKLOADS["long100k"], None)
+
+
+def test_truncated_long_run_is_not_ok():
+    c = FakeClient([_chunk({"content": "In 1801 ..."}), _chunk(usage=_usage(4096))])
+    r = harness.run_once(c, "m", WORKLOADS["long32k"], None)
+    assert r["ok"] is False and r["problem"] == "prompt truncated: 4096 < 28000 tokens"
+
+
+def test_full_long_run_is_ok():
+    c = FakeClient([_chunk({"content": "In 1801 ..."}), _chunk(usage=_usage(30_902))])
+    r = harness.run_once(c, "m", WORKLOADS["long32k"], None)
+    assert r["ok"] is True and r["problem"] is None
+
+
+def test_long_workload_without_usage_fails():
+    r = harness.run_once(FakeClient([_chunk({"content": "x"})]), "m", WORKLOADS["long32k"], None)
+    assert r["ok"] is False and "no prompt_tokens" in r["problem"]
+
+
+def test_short_workload_without_usage_still_ok():
+    r = harness.run_once(FakeClient([_chunk({"content": "x"})]), "m", WORKLOADS["code"], None)
+    assert r["ok"] is True and r["problem"] is None
+
+
+def test_run_workload_surfaces_prompt_problem():
+    c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(100))])
+    m = harness.run_workload(c, "m", WORKLOADS["long100k"], None, runs=2)
+    assert m["ok"] is False and m["error"] == "prompt truncated: 100 < 90000 tokens"
+
+
+def test_run_workload_without_problem_has_no_error():
+    c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(10))])
+    m = harness.run_workload(c, "m", WORKLOADS["code"], None, runs=1)
+    assert m["ok"] is True and "error" not in m
+
+
+# --- Task 2: thinking output under either field name -----------------------------------
+
+def _delta(fields):
+    return _chunk(fields).choices[0].delta
+
+
+def test_reasoning_text_reads_both_names():
+    assert harness.reasoning_text(_delta({"reasoning_content": "a"})) == "a"
+    assert harness.reasoning_text(_delta({"reasoning": "b"})) == "b"
+    assert harness.reasoning_text(_delta({"content": "c"})) == ""
+    assert harness.reasoning_text(_delta({"reasoning": None})) == ""
+
+
+def test_reasoning_field_counts_toward_ttft(monkeypatch):
+    ticks = iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    monkeypatch.setattr(harness.time, "perf_counter", lambda: next(ticks))
+    c = FakeClient([_chunk({"reasoning": "think"}), _chunk({"content": "x"}),
+                    _chunk(usage=_usage(10, 2))])
+    r = harness.run_once(c, "m", WORKLOADS["code"], None)
+    assert r["ttft_s"] == 1.0  # the first chunk, which is thinking output
+
+
+def test_reasoning_only_stream_times_but_fails_check():
+    c = FakeClient([_chunk({"reasoning": "hm"}), _chunk({"reasoning": "hm"}),
+                    _chunk(usage=_usage(10, 2))])
+    r = harness.run_once(c, "m", WORKLOADS["code"], None)
+    assert r["ttft_s"] is not None and r["ok"] is False
+
+
+# --- Task 3: --model --------------------------------------------------------------------
+
+def test_pick_model():
+    assert harness.pick_model(["a", "b"], None) == "a"
+    assert harness.pick_model(["a", "b"], "b") == "b"
+    with pytest.raises(ValueError, match=r"'c' not served; available: a, b"):
+        harness.pick_model(["a", "b"], "c")
+
+
+def test_bench_endpoint_unknown_model_appends_nothing(tmp_path):
+    p = tmp_path / "r.jsonl"
+    with pytest.raises(ValueError):
+        harness.bench_endpoint("http://x/v1", "k", "e", "v", "long", {}, ["code"],
+                               runs=1, results_path=p, model="nope",
+                               client=FakeClient([], model_ids=("a", "b")))
+    assert not p.exists()
+
+
+def test_bench_endpoint_uses_requested_model(tmp_path):
+    c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(10))], model_ids=("a", "b"))
+    harness.bench_endpoint("http://x/v1", "k", "e", "v", "long", {}, ["code"], runs=1,
+                           results_path=tmp_path / "r.jsonl", model="b", client=c)
+    assert c.models_used == {"b"}
+
+
+def test_bench_endpoint_defaults_to_first_model(tmp_path):
+    c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(10))], model_ids=("a", "b"))
+    harness.bench_endpoint("http://x/v1", "k", "e", "v", "long", {}, ["code"], runs=1,
+                           results_path=tmp_path / "r.jsonl", client=c)
+    assert c.models_used == {"a"}
+
+
+def test_run_cli_passes_model(monkeypatch):
+    from bench import run
+    seen = {}
+    monkeypatch.setattr(run, "bench_endpoint", lambda *a, **kw: seen.update(kw) or [])
+    monkeypatch.setattr(run, "write_report", lambda: "")
+    monkeypatch.setattr("common.read_key", lambda path: "k")
+    run.main(["--engine", "e", "--preset", "long", "--model", "qwen4-gguf", "--extra-body", "{}"])
+    assert seen["model"] == "qwen4-gguf"
+
+
 from bench.harness import completion_tokens_from
 
 
@@ -141,3 +311,18 @@ def test_run_once_uses_usage_when_present():
     r = _run_once_against_fake(usage=True)
     assert r["token_source"] == "usage"
     assert r["completion_tokens"] == 6 and r["prompt_tokens"] == 7
+
+
+# --- merge of #11 and #13: prompt count fallback feeds the truncation check -------------
+
+def test_long_run_without_usage_uses_timings_prompt_n():
+    # llama.cpp-style timings with no usage chunk: #11's fallback supplies the prompt count.
+    full = _chunk({"content": "x"}).model_copy(update={"timings": {"prompt_n": 30_902, "predicted_n": 1}})
+    r = harness.run_once(FakeClient([full]), "m", WORKLOADS["long32k"], None)
+    assert r["prompt_tokens"] == 30_902 and r["ok"] is True and r["problem"] is None
+
+
+def test_long_run_with_truncated_timings_prompt_n_fails():
+    short = _chunk({"content": "x"}).model_copy(update={"timings": {"prompt_n": 4096, "predicted_n": 1}})
+    r = harness.run_once(FakeClient([short]), "m", WORKLOADS["long32k"], None)
+    assert r["ok"] is False and r["problem"] == "prompt truncated: 4096 < 28000 tokens"

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 import threading
 
 import pytest
@@ -171,5 +172,60 @@ def test_code_input_fails_fast():
 
 
 def test_code_huge_allocation_fails():
+    # Touch every page: macOS hands out untouched memory lazily, so a bare
+    # bytearray(8 GiB) costs nothing there. Linux's RLIMIT_AS fails the allocation
+    # itself; elsewhere the memory watchdog kills the run once it crosses the limit.
+    p = _p("code", tests="pass")
+    code = "x = bytearray(8 * 1024**3)\nfor i in range(0, len(x), 4096):\n    x[i] = 1"
+    assert quality.score(p, _ans(f"```python\n{code}\n```")) is False
+
+
+def test_limit_resources_tolerates_unsupported_memory_limit(monkeypatch):
+    # macOS refuses to lower RLIMIT_AS (ValueError); the CPU limit must still be set.
+    calls = []
+
+    def fake_setrlimit(which, limits):
+        if which == quality.resource.RLIMIT_AS:
+            raise ValueError("current limit exceeds maximum limit")
+        calls.append(which)
+
+    monkeypatch.setattr(quality.resource, "setrlimit", fake_setrlimit)
+    quality._limit_resources()
+    assert calls == [quality.resource.RLIMIT_CPU]
+
+
+def test_group_rss_bytes_sees_touched_memory():
+    import subprocess
+    import sys
+    import time
+    code = ("x = bytearray(200 * 1024**2)\nfor i in range(0, len(x), 4096): x[i] = 1\n"
+            "print('ready', flush=True)\nimport time; time.sleep(30)")
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                            start_new_session=True, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "ready"
+        assert quality._group_rss_bytes(proc.pid) >= 150 * 1024**2
+    finally:
+        proc.kill()
+        proc.wait()
+    assert quality._group_rss_bytes(proc.pid) == 0  # the group is gone
+
+
+def test_watchdog_kill_after_child_exited_does_not_raise(monkeypatch):
+    # The child can exit between the memory sample and the kill; on macOS killpg on a
+    # zombie-only group raises PermissionError, which must not abort the comparison.
+    import time
+    def slow_and_over(pgid):
+        time.sleep(0.3)  # the child (exits after 0.1 s) is a zombie by now
+        return quality.CODE_MEM_BYTES + 1
+
+    monkeypatch.setattr(quality, "_group_rss_bytes", slow_and_over)
+    p = _p("code", tests="pass")
+    assert quality.score(p, _ans("```python\nimport time\ntime.sleep(0.1)\n```")) is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is only enforceable on Linux")
+def test_linux_sandbox_applies_address_space_limit():
+    # On Linux the kernel cap must still apply: an untouched 8 GiB allocation fails.
     p = _p("code", tests="pass")
     assert quality.score(p, _ans("```python\nx = bytearray(8 * 1024**3)\n```")) is False
