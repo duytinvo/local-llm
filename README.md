@@ -7,8 +7,9 @@ A private, OpenAI-compatible LLM endpoint for a local assistant: **Qwen4-35B-A3B
   the ~11.5 GB engram table, which stays in RAM, plus MTP speculative decoding. Exposed to
   your tailnet over HTTPS.
 - **MacBook (M5 Max, 64 GB)**: a router on `127.0.0.1:8080` that forwards to the 3090 when
-  it is reachable. When it isn't, the router starts a local llama-server (Metal) on demand
-  and stops it again once the 3090 is back, or after it has been idle.
+  it is reachable. When it isn't, the router starts a local engine on demand (Strata on Metal,
+  falling back to llama-server) and stops it again once the 3090 is back, or after it has been
+  idle.
 
 Apps on either machine use the same endpoint and never need to know which backend answered:
 
@@ -27,7 +28,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 |---|---|---|
 | 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
 | 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
-| 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | later, if the benchmarks justify it |
+| 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | evaluated (#11): faster on every workload at matched quant, same quality; recommended. Switching the `llm` service to Strata is next |
 
 Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
 Research notes: `docs/research/`. Benchmarks: `docs/benchmarks.md`.
@@ -106,6 +107,32 @@ systemctl --user restart llm
 
 `scripts/serve.sh <preset> [--dry-run]` binds `127.0.0.1` only, always requires the key,
 and prints an OOM hint if the preset doesn't fit.
+
+## Strata on the 3090 (evaluation)
+
+Sub-project 1c measured upstream Strata v0.2.29 (3f72fa282) against the tuned llama.cpp
+presets above, with the same harness, workloads and UD-IQ4_XS weights. Full report and
+recommendation: `docs/strata-eval.md`; generated summary: `bench/results/strata-summary.md`.
+
+| UD-IQ4_XS, MTP spec 3 / min-p 0.35 | llama.cpp | Strata | ratio |
+|---|---|---|---|
+| code / prose tok/s at 32K (`fast`) | 193.2 / 143.0 | 267.0 / 202.9 | 1.38× / 1.42× |
+| ~97K-token doc at 128K (`long`): decode | 132.4 tok/s | 260.0 tok/s | 1.96× |
+| ~97K-token doc at 128K (`long`): time to first token | 55.2 s | 24.0 s | 0.43× |
+| quality (35 scored prompts) | 94.3% | 94.3% | same |
+
+Tool calls, streaming and vision (on the CPU) pass. Peak VRAM 23.6 GB at 128K, and Strata
+itself never swapped. Single runs vary by about ±10%. Strata's pack stores 272 small tensors
+as BF16 instead of the GGUF's types (experts, attention, embedding and head are unchanged);
+the spec accepts these as matched.
+
+```bash
+scripts/setup_strata.sh       # pinned upstream build (sm_86), UD-IQ3_XXS download, packs + type check
+scripts/serve_strata.sh UD-IQ4_XS --ctx 32768   # manual run on 127.0.0.1:8081 (stop llm first)
+scripts/strata_eval.sh        # the whole evaluation; takes llm (and the tailnet) offline, then restores it
+```
+
+`llm.service` still runs llama.cpp; moving it to Strata is a separate job.
 
 ## Mac setup
 
