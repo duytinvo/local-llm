@@ -58,9 +58,12 @@ def main(argv: list[str] | None = None) -> int:
         drain_timeout_s=cfg.local_drain_timeout_s,
     )
     # Stop the local server only once the remote has stayed up for a few probes, and
-    # call a still-draining stop off if the remote goes down again (flapping).
-    health = RemoteHealth(cfg.remote_url, cfg.health_interval_s, cfg.health_fails_down,
-                          on_up=local.request_stop, up_confirm=cfg.health_up_confirm)
+    # call a still-draining stop off if the remote goes down again (flapping). A stop
+    # that waited out a local start is dropped if the remote is no longer up by then.
+    health = RemoteHealth(
+        cfg.remote_url, cfg.health_interval_s, cfg.health_fails_down,
+        on_up=lambda: local.request_stop(still_wanted=lambda: health.state == "up"),
+        up_confirm=cfg.health_up_confirm)
     health.add_down_listener(local.cancel_stop)
     if not cfg.remote_url:
         log.warning("REMOTE_URL is not set: running local-only")

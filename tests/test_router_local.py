@@ -197,6 +197,24 @@ async def test_cancel_stop_while_draining_keeps_server(make):
     assert s.state == "stopped" and fake_pids(s.port) == []
 
 
+async def test_stop_dropped_if_unwanted_after_start(make):
+    # The remote came up during a local start (on_up -> request_stop waits for the
+    # start), then went down again before the start finished: the stop must not run.
+    s = make()
+    wanted = [True]
+    start = asyncio.create_task(s.ensure_ready()); await asyncio.sleep(0)
+    assert s._start_task is not None  # the stop below waits out this start
+    stop = asyncio.create_task(s.request_stop(still_wanted=lambda: wanted[0]))
+    await asyncio.sleep(0)
+    wanted[0] = False  # remote down again while still loading
+    assert s.cancel_stop() is False  # nothing to call off yet: hence the predicate
+    assert await asyncio.wait_for(start, 5) is True
+    await asyncio.wait_for(stop, 5)
+    assert s.state == "ready" and fake_pids(s.port) == [s.pid]
+    await s.request_stop(still_wanted=lambda: True)  # still wanted: stops
+    assert s.state == "stopped" and fake_pids(s.port) == []
+
+
 async def test_cancel_stop_does_not_interrupt_terminate(make):
     s = make(); await s.ensure_ready()
     stop = asyncio.create_task(s.request_stop()); await asyncio.sleep(0)

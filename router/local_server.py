@@ -155,12 +155,19 @@ class LocalServer:
             if self._in_flight == 0:
                 self._idle.set()
 
-    async def request_stop(self) -> None:
-        """Wait for in-flight leases to finish, then stop. No-op if stopped."""
+    async def request_stop(self, still_wanted: Callable[[], bool] | None = None) -> None:
+        """Wait for in-flight leases to finish, then stop. No-op if stopped.
+
+        still_wanted is checked after waiting out a start in progress: if it returns
+        False (e.g. the remote went down again meanwhile), the stop is dropped. A
+        cancel_stop() in that window has no stop to call off, so this is the guard."""
         if self._start_task is not None:
             with contextlib.suppress(LocalServerError):
                 await asyncio.shield(self._start_task)
         if self._stop_task is None:
+            if still_wanted is not None and not still_wanted():
+                log.info("local server stop dropped: no longer wanted")
+                return
             if self._proc is None:
                 return
             self._stop_task = asyncio.create_task(self._stop(drain=True))

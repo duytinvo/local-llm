@@ -511,8 +511,20 @@ def test_main_wires_flapping_protection(tmp_path, monkeypatch):
     app = _run_main(tmp_path, monkeypatch, cfg)
     h = made["health"]
     assert h.up_confirm == 4
-    local = h.on_up.__self__  # the bound LocalServer.request_stop
+    stops = [fn for fn in h._down_listeners if getattr(fn, "__name__", "") == "cancel_stop"]
+    assert len(stops) == 1
+    local = stops[0].__self__  # the bound LocalServer.cancel_stop
     assert local.drain_timeout_s == 7.0
-    assert local.cancel_stop in h._down_listeners
+    # on_up stops the local server only if the remote is still up by then.
+    seen = []
+
+    async def spy_stop(still_wanted=None):
+        seen.append(still_wanted)
+
+    monkeypatch.setattr(local, "request_stop", spy_stop)
+    asyncio.run(h.on_up())
+    (still_wanted,) = seen
+    h.state = "up"; assert still_wanted() is True
+    h.state = "down"; assert still_wanted() is False
     assert len(h._down_listeners) == 2  # and the app's abort of in-flight remote requests
     assert app is not None
