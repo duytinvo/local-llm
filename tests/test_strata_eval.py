@@ -454,6 +454,7 @@ def test_write_strata_presets_format(tmp_path):
                     "STRATA_DEFAULT_PRESET=long", "STRATA_LONG_CTX=131072",
                     "STRATA_MAX_CTX=196608"]
     strata_eval.write_strata_presets({"max": 196608}, "max", 3, 0.35, path)
+    assert [p.name for p in tmp_path.iterdir()] == ["strata.presets.env"]  # no temp left behind
     body = [ln for ln in path.read_text().splitlines() if ln and not ln.startswith("#")]
     assert body == ["STRATA_QUANT=UD-IQ4_XS", "STRATA_SPEC=3", "STRATA_SPEC_MIN_P=0.35",
                     "STRATA_DEFAULT_PRESET=max", "STRATA_MAX_CTX=196608"]
@@ -597,8 +598,11 @@ def test_main_s5_not_fit_leaves_presets(tmp_path, monkeypatch):
     monkeypatch.setattr(strata_eval.Eval, "_compare_quality", lambda self: {})
     monkeypatch.setattr(strata_eval.Eval, "run",
                         lambda self, name, spec, p: _s5_run(ctx=163840))
-    e.main()
+    assert e.main() == 4
     assert not out.exists()
+    md = (tmp_path / "summary.md").read_text()
+    sec = md.split("## 192K (S5)")[1].split("\n## ")[0]
+    assert "192K did not fit: presets not changed" in sec and "ctx used 163840" in sec
 
 
 def test_default_runs_unchanged():
@@ -633,3 +637,58 @@ def test_eval_runs_when_engine_llama(stubs):
                            capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
     assert log.read_text().splitlines() == ["--user stop llm", "--user start llm"] * 2
+
+
+def test_s5_pinned_to_spec_3_035(tmp_path, monkeypatch):
+    e = _bare_eval(monkeypatch, only=("S1", "S5"))
+    e.version = "3f72fa282"
+    hist = [{"engine": "strata", "engine_version": e.version, "preset": "fast",
+             "config": {"quant": "UD-IQ4_XS", "ctx": 32768, "spec": 4, "spec_min_p": 0.25},
+             "workload": w, "decode_tps": 300.0, "ok": True} for w in ("code", "prose", "tool")]
+    monkeypatch.setattr(strata_eval, "SUMMARY", tmp_path / "summary.md")
+    monkeypatch.setattr(strata_eval, "STRATA_PRESETS_ENV", tmp_path / "strata.presets.env")
+    monkeypatch.setattr(strata_eval, "load_records", lambda: hist)
+    monkeypatch.setattr(strata_eval, "write_report", lambda: "")
+    monkeypatch.setattr(strata_eval.Eval, "_compare_quality", lambda self: {})
+    used = {}
+
+    def fake_run(self, name, spec, p):
+        used[name] = (spec, p)
+        if name == "S5":
+            return _s5_run()
+        return {"run": name, "quant": "UD-IQ4_XS", "preset": "fast", "ctx_requested": 32768,
+                "attempts": [s := _session(32768)], "final": s}
+    monkeypatch.setattr(strata_eval.Eval, "run", fake_run)
+    e.main()
+    assert used == {"S1": (4, 0.25), "S5": (3, 0.35)}
+
+
+def test_s5_reason_uses_min_ratio(monkeypatch):
+    monkeypatch.setattr(strata_eval, "S5_MIN_RATIO", 0.80)
+    d = strata_eval.s5_decision(_s5_run(), _wl(code=200.0, prose=200.0, long100k=200.0))
+    assert "0.80×" in d["reason"] and "0.90" not in d["reason"]
+
+
+@linux_only
+def test_eval_guard_handles_crlf(stubs):
+    tmp_path, bin_dir, log = stubs
+    py, _ = _eval_py(tmp_path, "exit 0")
+    llm_env = tmp_path / "llm.env"
+    llm_env.write_text("ENGINE=strata \r\n")
+    r = subprocess.run([str(EVAL_SH)], env=_env(bin_dir, py, LLM_ENV_FILE=str(llm_env)),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and not log.exists()
+    llm_env.write_text("ENGINE=llama.cpp\r\nPRESET=fast\r\n")
+    r = subprocess.run([str(EVAL_SH)], env=_env(bin_dir, py, LLM_ENV_FILE=str(llm_env)),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+
+
+@linux_only
+def test_restores_service_on_s5_not_fit_exit(stubs):
+    tmp_path, bin_dir, log = stubs
+    py, _ = _eval_py(tmp_path, "exit 4")
+    r = subprocess.run([str(EVAL_SH), "--only", "S5", "--skip-sweep"], env=_env(bin_dir, py),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 4
+    assert log.read_text().splitlines() == ["--user stop llm", "--user start llm"]

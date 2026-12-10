@@ -29,6 +29,7 @@ if [[ -f "$LLM_ENV" ]]; then
   engine="$(sed -n 's/^ENGINE=//p' "$LLM_ENV" | tail -n 1)"
   engine="${engine//\"/}"
   engine="${engine//\'/}"
+  engine="${engine//[[:space:]]/}"  # also CR from a CRLF file
   if [[ "$engine" != "llama.cpp" ]]; then
     echo "[strata_eval] llm runs ENGINE=${engine:-?} ($LLM_ENV); the eval needs llama.cpp." >&2
     echo "[strata_eval] switch to llama.cpp first: scripts/llm_engine.sh llama.cpp fast" >&2

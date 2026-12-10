@@ -62,7 +62,9 @@ CRITERIA_RUNS = DEFAULT_RUNS
 FULL_CTX = 131072
 MAX_CTX = 196608
 CTX_STEP_DOWN = {FULL_CTX: [98304, 65536], MAX_CTX: [163840]}  # when the requested ctx does not start
-S5_QUANT = "UD-IQ4_XS"
+S5_QUANT = RUNS["S5"][0]
+S5_SPEC = (3, 0.35)  # S5 always runs at the 1c sweep winner (spec, spec_min_p), whatever is resolved
+S5_NOT_FIT_RC = 4  # main's exit code when S5 did not fit at 196608
 S5_MIN_RATIO = 0.90  # S5 decode vs S2 on these workloads, for a single `max` preset
 S5_RULE_WORKLOADS = ["code", "prose", "long100k"]
 SWEEP = [(spec, p) for spec in (2, 3, 4) for p in (0.25, 0.35)]  # S1 only
@@ -443,7 +445,7 @@ def choose_presets(s5: dict[str, dict] | None, s2: dict[str, dict],
                    fits: bool) -> dict[str, int] | None:
     """The spec's preset rule (section 2). s5/s2: workload -> record.
 
-    Fits and code/prose/long100k decode each >= 0.90x S2 -> {"max": 196608}; fits but slower ->
+    Fits and code/prose/long100k decode each >= S5_MIN_RATIO x S2 -> {"max": 196608}; fits but slower ->
     {"long": 131072, "max": 196608}; does not fit, or a needed row is missing -> None.
     """
     if not fits or not s5:
@@ -480,8 +482,8 @@ def s5_decision(run: dict, s2: dict[str, dict]) -> dict:
     presets = choose_presets(s5, s2, fits)
     missing_s2 = [w for w in S5_RULE_WORKLOADS if w not in s2]
     if presets is not None:
-        reason = ("decode ≥ 0.90× S2 on each of " if len(presets) == 1 else
-                  "decode below 0.90× S2 on at least one of ") + ", ".join(S5_RULE_WORKLOADS)
+        reason = (f"decode ≥ {S5_MIN_RATIO:.2f}× S2 on each of " if len(presets) == 1 else
+                  f"decode below {S5_MIN_RATIO:.2f}× S2 on at least one of ") + ", ".join(S5_RULE_WORKLOADS)
     elif not fits:
         reason = "192K does not fit: " + "; ".join(fit_reasons)
     elif missing_s2:
@@ -508,7 +510,15 @@ def write_strata_presets(presets: dict[str, int], default: str, spec: int, spec_
     lines += [f"STRATA_{name.upper()}_CTX={ctx}"
               for name, ctx in sorted(presets.items(), key=lambda kv: kv[1])]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(lines) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def parse_smoke(output: str) -> dict[str, bool]:
@@ -722,15 +732,18 @@ class Eval:
             spec, p = winner["spec"], winner["spec_min_p"]
         log(f"MTP settings: spec={spec} spec_min_p={p} ({winner_src})")
 
-        runs = {n: self.run(n, spec, p) for n in names}
+        if "S5" in names and (spec, p) != S5_SPEC:
+            log(f"WARNING: resolved MTP settings spec={spec} spec_min_p={p} differ from S5's "
+                f"pinned spec={S5_SPEC[0]} spec_min_p={S5_SPEC[1]}; S5 uses the pinned values")
+        runs = {n: self.run(n, *(S5_SPEC if n == "S5" else (spec, p))) for n in names}
 
         pct = self._compare_quality()
         rows = load_records()
         s5 = None
         if "S5" in runs:
-            s5 = s5_decision(runs["S5"], s2_rows(rows, self.version, spec, p))
+            s5 = s5_decision(runs["S5"], s2_rows(rows, self.version, *S5_SPEC))
             if s5["presets"] is not None:
-                write_strata_presets(s5["presets"], s5["default"], spec, p, STRATA_PRESETS_ENV)
+                write_strata_presets(s5["presets"], s5["default"], *S5_SPEC, STRATA_PRESETS_ENV)
                 s5["written"] = STRATA_PRESETS_ENV
                 log(f"wrote {STRATA_PRESETS_ENV}: {s5['presets']} (default {s5['default']})")
             else:
@@ -745,6 +758,9 @@ class Eval:
         write_report()
         print(md, flush=True)
         log(f"wrote {SUMMARY}")
+        if s5 is not None and not s5["fits"]:
+            log("192K did not fit: presets not changed")
+            return S5_NOT_FIT_RC
         return 0 if all(r["final"]["error"] is None for r in runs.values()) else 1
 
     def _compare_quality(self) -> dict[str, float]:
@@ -881,7 +897,8 @@ def render_s5(run: dict, d: dict, llama: dict[str, dict]) -> list[str]:
     f = run["final"]
     used = f["config"]["ctx"] if f["started"] else "did not start"
     L = ["## 192K (S5)", "",
-         f"UD-IQ4_XS, preset `max`, ctx requested {run['ctx_requested']}, ctx used {used}. "
+         f"{run['quant']}, preset `max`, ctx requested {run['ctx_requested']}, ctx used {used}, "
+         f"spec={f['config']['spec']} spec_min_p={f['config']['spec_min_p']}. "
          f"S2 = Strata at 128K (latest matching rows in results.jsonl); llama.cpp `max` = tuned "
          "rows for config/presets.env.", "",
          "192K fits: " + ("yes" if d["fits"] else "no — " + "; ".join(d["fit_reasons"])), "",
@@ -902,6 +919,9 @@ def render_s5(run: dict, d: dict, llama: dict[str, dict]) -> list[str]:
                  else "not written")
         L += [f"Chosen Strata presets: {names} (default {d['default']}), {where}. "
               f"Rule: {d['reason']}.", ""]
+    elif not d["fits"]:
+        L += ["**192K did not fit: presets not changed** (`config/strata.presets.env`). "
+              f"{d['reason']}.", ""]
     else:
         L += [f"No Strata presets chosen: {d['reason']}. `config/strata.presets.env` not changed.",
               ""]
