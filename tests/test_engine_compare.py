@@ -635,8 +635,9 @@ def test_architecture_unsupported_aborts_run(rt, monkeypatch, capsys):
     assert "architecture" in (out.out + out.err)
     assert len([e for e in _events(rt) if e.startswith("start ollama")]) == 1  # no ollama-2
     assert not strata_eval.port_open(rt["ports"]["OLLAMA"])
-    summary = rt["tmp"] / "summary.md"
-    assert not summary.exists() or "## ollama-1" not in summary.read_text()
+    summary = (rt["tmp"] / "summary.md").read_text()  # written even though the run aborted
+    assert "aborted: Ollama cannot load this model's architecture" in summary
+    assert "## ollama-1" not in summary
 
 
 def test_vram_not_freed_aborts_before_starting(rt, monkeypatch, capsys):
@@ -711,3 +712,49 @@ def test_only_keeps_config_order(rt):
                                                               "ollama-2"]
     with pytest.raises(SystemExit):
         ec.main(["--only", "nope"])
+
+
+def test_aborted_run_replaces_stale_summary(rt, monkeypatch):
+    summary = rt["tmp"] / "summary.md"
+    summary.write_text("stale summary from an earlier run\n")
+    monkeypatch.setattr(ec, "vram_used_mib", lambda: 20000)
+    monkeypatch.setattr(ec, "GONE_TIMEOUT_S", 1)
+    assert ec.main(["--only", "llama.cpp-np2", "--runs", "1", "--skip-live"]) == 1
+    text = summary.read_text()
+    assert "stale summary" not in text and "aborted: not starting llama.cpp-np2" in text
+
+
+def test_interrupted_run_summary_says_aborted(rt, monkeypatch):
+    monkeypatch.setattr(ec, "WORKLOADS", ["code"] * 50)
+    t = threading.Timer(3.0, os.kill, (os.getpid(), signal.SIGTERM))
+    t.start()
+    try:
+        assert ec.main(["--only", "llama.cpp-np2", "--runs", "1", "--skip-live"]) == 130
+    finally:
+        t.cancel()
+    assert "aborted: interrupted by signal" in (rt["tmp"] / "summary.md").read_text()
+
+
+def test_inherited_ollama_env_not_passed_to_engine(rt, monkeypatch):
+    monkeypatch.setenv("OLLAMA_CONTEXT_LENGTH", "4096")
+    monkeypatch.setenv("OLLAMA_KEEP_ALIVE", "1s")
+    monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "7")
+    eng = ec.make_engine(_cfg("ollama-2"))
+    _up(eng)
+    eng.stop()
+    start = next(e for e in _events(rt) if e.startswith("start ollama"))
+    assert "OLLAMA_CONTEXT_LENGTH= " in start and start.endswith("OLLAMA_KEEP_ALIVE=")
+    assert "OLLAMA_NUM_PARALLEL=2" in start  # the configured value wins
+
+
+@pytest.mark.parametrize("health,ready", [({"loaded": True}, True), ({"loaded": False}, False),
+                                          ({"status": "ok"}, False), (None, False)])
+def test_strata_ready_requires_loaded_true(monkeypatch, health, ready):
+    monkeypatch.setattr(ec, "_get_json", lambda url, timeout=5: health)
+    assert ec.StrataEngine(ec.CONFIGS["strata"]).ready() is ready
+
+
+def test_needs_proxy_defined_once():
+    import strata_live_checks
+    assert ec.NEEDS_PROXY is strata_live_checks.NEEDS_PROXY
+    assert "NEEDS_PROXY =" not in (ROOT / "scripts" / "engine_compare.py").read_text()

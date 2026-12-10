@@ -101,7 +101,8 @@ def serve(kind: str, port: int) -> None:
                          ("POST", "/api/generate"): generate, ("GET", "/api/ps"): ps,
                          ("GET", "/v1/models"): v1_models})
         keys = ["OLLAMA_HOST", "OLLAMA_NUM_PARALLEL", "OLLAMA_FLASH_ATTENTION",
-                "OLLAMA_KV_CACHE_TYPE", "OLLAMA_MODELS"]
+                "OLLAMA_KV_CACHE_TYPE", "OLLAMA_MODELS", "OLLAMA_CONTEXT_LENGTH",
+                "OLLAMA_KEEP_ALIVE"]
         event(f"start ollama {port} " + " ".join(f"{k}={os.environ.get(k, '')}" for k in keys))
     web.run_app(_app(handlers), host="127.0.0.1", port=port, print=None)
     event(f"exit {kind} {port}")

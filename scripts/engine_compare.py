@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
 from strata_eval import _EPS, _fmt_ratio, _ratio, _v  # noqa: E402
+from strata_live_checks import NEEDS_PROXY  # noqa: E402
 
 SUMMARY = ROOT / "bench" / "results" / "engine-compare-summary.md"
 OLLAMA_ENV = ROOT / "config" / "ollama.env"
@@ -94,7 +95,7 @@ THRESHOLDS = {
 }
 REQUIRED_LIVE = ["multi_turn_tools", "parallel_tools", "stream_tools", "thinking_off",
                  "long_sampled"]
-NEEDS_PROXY = "needs proxy"
+# NEEDS_PROXY: what strata_live_checks.py --no-key prints for auth_required (one definition).
 PROXY_OK_LIVE = {"auth_required"}  # Ollama has no API key: a proxy in front is needed
 
 OLLAMA_THINKING_OFF = {"reasoning_effort": "none"}
@@ -542,10 +543,13 @@ class EngineProc(Server):
     def start(self) -> None:
         log("start: " + " ".join(self.argv) + "".join(f" {k}={v}" for k, v in self.env.items()))
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        # Inherited OLLAMA_* (OLLAMA_CONTEXT_LENGTH, OLLAMA_KEEP_ALIVE, ...) would change what is
+        # measured: only the configured ones reach the engine.
+        base = {k: v for k, v in os.environ.items() if not k.startswith("OLLAMA_")}
         with self.log_path.open("w") as out:
             self.proc = subprocess.Popen(self.argv, cwd=ROOT, stdin=subprocess.DEVNULL,
                                          stdout=out, stderr=subprocess.STDOUT,
-                                         env={**os.environ, **self.env}, start_new_session=True)
+                                         env={**base, **self.env}, start_new_session=True)
         if self.pidfile:
             Path(self.pidfile).write_text(f"{self.proc.pid}\n")
 
@@ -625,7 +629,7 @@ class StrataEngine(Engine):
 
     def ready(self) -> bool:
         h = _get_json(f"{self.base_url}/health")
-        return h is not None and h.get("loaded") is not False
+        return h is not None and h.get("loaded") is True  # as engine_compare.sh's restore
 
     def version(self) -> str:
         try:
@@ -971,13 +975,18 @@ def write_summary(results: dict[str, ConfigResult], meta: dict) -> None:
     SUMMARY.write_text(render_summary(results, verdict(results), meta))
 
 
-def run_configs(names: list[str], runs: int = RUNS, skip_live: bool = False) -> dict:
-    """Each config in turn; the summary is rewritten after each one, so a run that is cut short
-    leaves the configs it finished."""
-    meta = {"date": dt.datetime.now().isoformat(timespec="seconds"),
+def run_meta(names: list[str], runs: int, skip_live: bool) -> dict:
+    return {"date": dt.datetime.now().isoformat(timespec="seconds"),
             "machine": socket.gethostname(), "configs": ", ".join(names), "runs": runs,
             "live checks": "skipped" if skip_live else "run"}
-    results: dict[str, ConfigResult] = {}
+
+
+def run_configs(names: list[str], runs: int = RUNS, skip_live: bool = False,
+                results: dict | None = None, meta: dict | None = None) -> dict:
+    """Each config in turn, into `results`; the summary is rewritten after each one, so a run
+    that is cut short leaves the configs it finished."""
+    meta = run_meta(names, runs, skip_live) if meta is None else meta
+    results = {} if results is None else results
     for name in names:
         results[name] = run_config(runtime_config(name), runs, skip_live)
         write_summary(results, meta)
@@ -1009,25 +1018,36 @@ def main(argv: list[str] | None = None) -> int:
         raise Interrupted(signum)
 
     previous = {s: signal.signal(s, on_signal) for s in (signal.SIGINT, signal.SIGTERM)}
-    rc = 1
+    rc, aborted = 1, None
+    results: dict[str, ConfigResult] = {}
+    meta = run_meta(args.only, args.runs, args.skip_live)
     try:
-        results = run_configs(args.only, args.runs, args.skip_live)
+        run_configs(args.only, args.runs, args.skip_live, results, meta)
         log(f"wrote {SUMMARY}")
         log(overall_line(verdict(results)))
         rc = 0
     except Interrupted as e:
-        log(f"interrupted by signal {e.args[0]}; the engine that was up has been stopped")
+        aborted = f"interrupted by signal {e.args[0]}"
+        log(f"{aborted}; the engine that was up has been stopped")
         rc = 130
     except ArchitectureUnsupported as e:
-        log("ABORT: Ollama cannot load this model's architecture, so it cannot replace Strata "
-            f"on this version: {e}")
+        aborted = f"Ollama cannot load this model's architecture: {e}"
+        log(f"ABORT: {aborted}; it cannot replace Strata on this version")
         rc = 1
     except RunAbort as e:
+        aborted = str(e)
         log(f"ABORT: {e}")
         rc = 1
     finally:
         for s, h in previous.items():
             signal.signal(s, h)
+    if aborted:
+        # Never leave an earlier run's summary in place: write what this run finished.
+        try:
+            write_summary(results, {**meta, "aborted": aborted})
+            log(f"wrote {SUMMARY} (aborted run)")
+        except Exception as e:
+            log(f"summary not written: {type(e).__name__}: {e}")
     try:
         write_report()  # docs/benchmarks.md, from whatever results.jsonl now holds
     except Exception as e:

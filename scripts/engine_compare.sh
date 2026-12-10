@@ -25,7 +25,9 @@ SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8080/health}"
 RESTORE_TIMEOUT="${ENGINE_COMPARE_RESTORE_TIMEOUT:-600}"
 OLLAMA_ENV_FILE="${OLLAMA_ENV_FILE:-$ROOT/config/ollama.env}"
-PY_STOP_WAIT=200  # engine_compare.py's own cleanup: `ollama stop`, up to 60 s TERM wait, port/GPU waits
+# engine_compare.py's own cleanup, worst case ~300 s: `ollama stop` (120 s), TERM wait (60 s),
+# then strata_eval's port and GPU waits (60 s each). Margin on top.
+PY_STOP_WAIT=360
 
 say() { echo "[engine_compare] $*"; }
 refuse() { echo "[engine_compare] refusing: $*" >&2; exit 2; }
@@ -140,8 +142,9 @@ on_exit() {
   exit "$rc"
 }
 on_signal() {
-  restore || true
-  exit "$1"
+  local rc=$1
+  restore || rc=3  # llm not back: that outranks the signal
+  exit "$rc"
 }
 trap on_exit EXIT
 trap 'on_signal 130' INT

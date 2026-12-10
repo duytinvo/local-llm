@@ -126,6 +126,21 @@ def test_restores_llm_on_sigint(env):
         p.wait()
 
 
+def test_signal_exit_3_when_llm_does_not_come_back(env):
+    _py(env, "exec sleep 30")
+    env["health"].unlink()
+    p = subprocess.Popen([str(SH)], env=env["env"], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    try:
+        assert _wait_for(env["syslog"], "--user stop llm", 10)
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        assert p.wait(timeout=30) == 3  # the endpoint is down: that outranks the signal
+    finally:
+        p.kill()
+        p.wait()
+
+
 def test_refuses_when_ollama_missing(env):
     calls = _py(env, "exit 0")
     env["ollama"].unlink()
