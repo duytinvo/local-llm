@@ -102,7 +102,7 @@ def test_unit_file_values():
 
 def test_committed_llm_env_is_current_behaviour():
     text = (ROOT / "config" / "llm.env").read_text().splitlines()
-    assert "ENGINE=llama.cpp" in text and "PRESET=fast" in text
+    assert "ENGINE=strata" in text and "PRESET=max" in text
 
 
 def test_unknown_llama_preset_exits_2(tmp_path):

@@ -213,6 +213,8 @@ sweep's ranking between spec 3 and spec 4 as close.
 
 ## Recommendation: adopt, with conditions
 
+Switched on 2026-12-10: the `llm` service now runs Strata (preset `max`, 192K); see `docs/superpowers/specs/2026-12-10-strata-service-design.md`.
+
 Per criterion, at matched quant (UD-IQ4_XS):
 
 1. **Decode at 32K:** 1.38× (code) and 1.42× (prose), far above the 1.10× bar, and above it even at the low end of

@@ -182,8 +182,12 @@ def _eval_py(tmp_path, strata_body, baseline_rc=0):
 
 
 def _env(bin_dir, py, **extra):
+    # default to a llama.cpp llm.env: the real config/llm.env now says strata
+    llm_env = Path(bin_dir) / "llm.env"
+    if not llm_env.exists():
+        llm_env.write_text("ENGINE=llama.cpp\nPRESET=fast\n")
     return {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "STRATA_EVAL_PY": str(py), **extra}
+            "STRATA_EVAL_PY": str(py), "LLM_ENV_FILE": str(llm_env), **extra}
 
 
 def _wait_for(path: Path, text: str, timeout: float) -> bool:
