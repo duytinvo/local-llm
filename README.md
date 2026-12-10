@@ -114,6 +114,8 @@ fine but crashed later with CUDA OOM on new request shapes.
 **Service:**
 - Logs: `journalctl --user -u llm -f`.
 - Restart: `systemctl --user restart llm`.
+- Stop: `systemctl --user stop llm`. `Restart=always` doesn't undo an explicit stop. It
+  starts again at boot, or with `systemctl --user start llm`.
 - `Restart=always` brings it back after a crash or an external kill.
 - Switch the preset:
 
@@ -252,6 +254,18 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   - **When it shows nothing:** it watches Strata on `LOCAL_PORT` (8081) directly. When the
     engine is stopped (idle, or the 3090 is up) it can't connect. After a fallback to
     llama-server there is no Strata to watch; use `/router/status` and `logs/` instead.
+- **Turn the local model off:**
+  - **Do nothing:** the router stops the engine by itself after `IDLE_TIMEOUT_S` (600 s)
+    with no requests.
+  - **Stop the engine now, keep the router:**
+    `launchctl kickstart -k gui/$(id -u)/com.local-llm.router` restarts the router.
+    Shutting down stops the engine cleanly. The router comes back on `:8080` with the engine
+    stopped, and the next request starts it again. This also clears a sticky fallback to
+    llama.cpp.
+  - **Turn everything off:** `.venv/bin/python scripts/router_service.py uninstall` stops the
+    router and its engine, and keeps it from starting at login. `install` turns it back on.
+  - **Don't kill the Strata process directly.** The router counts an engine exit it didn't
+    ask for as a Strata failure and switches to llama-server until the router restarts.
 
 ## Benchmark any endpoint
 
