@@ -14,21 +14,12 @@ from router.app import SERVER_KWARGS, load_key, make_app
 from router.config import RouterConfig, load_config
 from router.health import RemoteHealth
 from router.local_server import LocalServer
-from router.presets import MacPreset, build_args, load_preset
+from router.presets import build_args, check_files, load_preset
 
 log = logging.getLogger("router")
 # How long aiohttp waits for running requests on shutdown; keep well under the
 # launchd ExitTimeOut (scripts/router_service.py).
 SHUTDOWN_TIMEOUT_S = 5
-
-
-def check_files(p: MacPreset, cfg: RouterConfig) -> MacPreset:
-    """Raise FileNotFoundError naming the first missing file the local server needs."""
-    for what, path in (("llama-server", cfg.llama_server), ("model file", p.model),
-                       ("mmproj file", p.mmproj), ("API key file", cfg.key_file)):
-        if not path.is_file():
-            raise FileNotFoundError(f"{what} not found: {path}")
-    return p
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,7 +34,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg = load_config()
-    except ValueError as e:  # unusable config: launchd restarts won't fix it
+    except ValueError as e:
+        # Unusable config. Exit 2 is not a "successful exit", so launchd's
+        # KeepAlive{SuccessfulExit: false} relaunches the router about every 10 s
+        # (throttled) until the config is fixed; the error repeats in logs/router.log.
         print(f"router: invalid configuration: {e}", file=sys.stderr)
         return 2
     # A missing key is not fatal (spec): /router/status shows it, /v1 gets 503, and the

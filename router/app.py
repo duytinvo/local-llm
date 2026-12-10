@@ -16,6 +16,7 @@ from common import read_key
 from router.config import RouterConfig
 from router.health import RemoteHealth
 from router.local_server import LocalServer, LocalServerError
+from router.presets import local_problem
 
 log = logging.getLogger(__name__)
 
@@ -105,11 +106,18 @@ def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: Lo
             backend = pick_backend(await health.fresh_state())
             if backend == "local":
                 try:
-                    await local.ensure_ready()  # never while holding a lease
+                    # Never while holding a lease. If we had to wait (e.g. for a stop
+                    # begun because the remote came back) and the remote is up now,
+                    # use it instead: nothing has been sent upstream yet.
+                    ready = await local.ensure_ready(
+                        abandon=lambda: health.state == "up")
                 except LocalServerError as e:
                     status = 503
                     return error_response(503, "local_unavailable", str(e),
                                           {"X-Router-Backend": backend})
+                if not ready:
+                    backend = "remote"
+            if backend == "local":
                 async with local.lease():
                     resp = await _forward(request, local.base_url, backend, key)
             else:
@@ -179,7 +187,7 @@ def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: Lo
                        "last_check": health.last_check, "last_ok": health.last_ok},
             "local": {"state": local.state, "preset": cfg.local_preset, "pid": local.pid,
                       "in_flight": local.in_flight, "idle_s": local.idle_s,
-                      "last_error": local.last_error},
+                      "last_error": local.last_error, "problem": local_problem(cfg)},
             "routing_to": pick_backend(health.state),
         })
 

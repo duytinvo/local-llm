@@ -29,12 +29,18 @@ class StubLocal:
         self.last_error = None
         self.ready_calls = 0
         self.fail: Exception | None = None
+        self.during_wait = None  # async callable run as if waiting for a stop
 
-    async def ensure_ready(self) -> None:
+    async def ensure_ready(self, abandon=None) -> bool:
         self.ready_calls += 1
         if self.fail is not None:
             raise self.fail
+        if self.during_wait is not None:
+            await self.during_wait()
+            if abandon is not None and abandon():
+                return False
         self.state = "ready"
+        return True
 
     @contextlib.asynccontextmanager
     async def lease(self):
@@ -135,6 +141,22 @@ async def test_routes_local_when_down(router):
     assert router.local.in_flight == 0
 
 
+async def test_remote_back_while_waiting_for_stop_routes_remote(router):
+    # Chose local while the remote was down; the remote came back (on_up stops local)
+    # while this request waited: nothing was sent yet, so it goes to the remote.
+    await router.set_remote(False)
+
+    async def remote_returns():
+        await router.set_remote(True)
+
+    router.local.during_wait = remote_returns
+    resp = await router.client.get("/v1/models", headers=AUTH)
+    assert resp.status == 200
+    assert resp.headers["X-Router-Backend"] == "remote"
+    assert len(router.remote_app["hits"]) == 1 and router.local_app["hits"] == []
+    assert router.local.state == "stopped" and router.local.in_flight == 0
+
+
 async def test_key_replaced_upstream(router):
     resp = await router.client.get("/v1/models", headers=AUTH)
     assert resp.headers["X-Echo-Auth"] == f"Bearer {KEY}"
@@ -222,7 +244,8 @@ async def test_status_json(router):
     assert set(s) == {"remote", "local", "routing_to", "problem"}
     assert s["problem"] is None
     assert set(s["remote"]) == {"url", "state", "last_check", "last_ok"}
-    assert set(s["local"]) == {"state", "preset", "pid", "in_flight", "idle_s", "last_error"}
+    assert set(s["local"]) == {"state", "preset", "pid", "in_flight", "idle_s", "last_error",
+                               "problem"}
     assert s["remote"]["url"] == router.cfg.remote_url
     assert s["local"]["preset"] == "long"
     assert s["routing_to"] == pick_backend(router.health.state)
@@ -413,3 +436,22 @@ async def test_startup_reaps_pidfile_orphan(tmp_path, monkeypatch):
     finally:
         if orphan.poll() is None:
             orphan.kill(); orphan.wait()
+
+
+async def test_status_shows_missing_local_files(router, aiohttp_client, tmp_path):
+    p = _preset(tmp_path, mmproj=False)
+    presets = tmp_path / "presets.env"
+    presets.write_text(f"MODEL={p.model}\nMMPROJ={p.mmproj}\nENGRAM=gpu\n"
+                       "LONG_CTX=4096\nLONG_KV=q8_0\nLONG_MTP_N=0\n")
+    cfg = RouterConfig(**{**_files_cfg(tmp_path, llama=False).__dict__,
+                          "presets_file": presets, "local_preset": "long"})
+    client = await aiohttp_client(make_app(cfg, KEY, router.health, router.local))
+    s = await (await client.get("/router/status")).json()
+    assert "llama-server not found" in s["local"]["problem"]
+    (tmp_path / "llama-server").write_text("x")
+    s = await (await client.get("/router/status")).json()
+    assert "mmproj file not found" in s["local"]["problem"]
+    p.mmproj.write_text("x")
+    s = await (await client.get("/router/status")).json()
+    assert s["local"]["problem"] is None
+    assert s["problem"] is None

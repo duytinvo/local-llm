@@ -94,14 +94,22 @@ class LocalServer:
 
     # ---- public API -----------------------------------------------------------
 
-    async def ensure_ready(self) -> None:
-        """Start the server if needed and wait until it is ready (single-flight)."""
+    async def ensure_ready(self, abandon: Callable[[], bool] | None = None) -> bool:
+        """Start the server if needed and wait until it is ready (single-flight).
+
+        Returns True when ready. If this call had to wait (for a stop or a start) and
+        abandon() is then true, returns False without (re)starting: the caller's reason
+        to use the local server went away meanwhile (e.g. the remote came back)."""
+        waited = False
         while True:
             if self._closed:
                 raise LocalServerError("router is shutting down")
+            if waited and abandon is not None and abandon():
+                return False
             stop = self._stop_task
             if stop is not None:
                 # A stop is draining or terminating: let it finish, then start fresh.
+                waited = True
                 try:
                     await asyncio.shield(stop)
                 except asyncio.CancelledError:
@@ -112,11 +120,12 @@ class LocalServer:
                     pass
                 continue
             if self._state == "ready":
-                return
+                return True
             task = self._start_task
             if task is None:
                 task = self._start_task = asyncio.create_task(self._start())
                 task.add_done_callback(_consume_exception)
+            waited = True
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:

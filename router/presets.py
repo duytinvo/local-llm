@@ -3,8 +3,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from common import ROOT, parse_env
+
+if TYPE_CHECKING:
+    from router.config import RouterConfig
 
 NAMES = ("fast", "long", "max")
 
@@ -80,3 +84,25 @@ def build_args(p: MacPreset, port: int, key_file: Path) -> list[str]:
     if p.engram == "cpu":
         a += ["-ot", "per_layer_token_embd=CPU", "-lm", "none"]
     return a
+
+
+def check_files(p: MacPreset, cfg: "RouterConfig", key: bool = True) -> MacPreset:
+    """Raise FileNotFoundError naming the first missing file the local server needs."""
+    files = [("llama-server", cfg.llama_server), ("model file", p.model),
+             ("mmproj file", p.mmproj)]
+    if key:
+        files.append(("API key file", cfg.key_file))
+    for what, path in files:
+        if not path.is_file():
+            raise FileNotFoundError(f"{what} not found: {path}")
+    return p
+
+
+def local_problem(cfg: "RouterConfig") -> str | None:
+    """Why the local server could not start right now (bad preset or missing files),
+    or None. Never raises; the API key is reported separately."""
+    try:
+        check_files(load_preset(cfg.presets_file, cfg.local_preset), cfg, key=False)
+    except (OSError, ValueError) as e:
+        return str(e)
+    return None

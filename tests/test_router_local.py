@@ -164,6 +164,24 @@ async def test_arrival_while_draining_waits_then_restarts(make):
     assert s.state == "ready" and s.pid != old and fake_pids(s.port) == [s.pid]
 
 
+async def test_arrival_while_draining_abandons_if_remote_back(make):
+    # The remote came back (the reason for the stop): don't cold-start a new server.
+    s = make(); await s.ensure_ready()
+    async with s.lease():
+        stop = asyncio.create_task(s.request_stop()); await asyncio.sleep(0.1)
+        arrival = asyncio.create_task(s.ensure_ready(abandon=lambda: True))
+        await asyncio.sleep(0.1); assert not arrival.done()
+    await stop
+    assert await arrival is False
+    assert s.state == "stopped" and s.pid is None and fake_pids(s.port) == []
+
+
+async def test_ensure_ready_returns_true_and_ignores_abandon_without_wait(make):
+    s = make()
+    assert await s.ensure_ready(abandon=lambda: False) is True
+    assert await s.ensure_ready(abandon=lambda: True) is True  # ready: nothing waited for
+
+
 async def test_cancelled_waiter_does_not_cancel_start(make):
     s = make(FAKE_LOAD_DELAY="0.5")
     w1 = asyncio.create_task(s.ensure_ready()); w2 = asyncio.create_task(s.ensure_ready())
