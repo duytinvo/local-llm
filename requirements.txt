@@ -1,3 +1,5 @@
 openai>=1.40
 huggingface_hub>=0.34
 pytest>=8
+aiohttp>=3.10
+pytest-aiohttp>=1.0
