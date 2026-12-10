@@ -28,7 +28,34 @@ HOP_BY_HOP = frozenset(h.lower() for h in (
     "Proxy-Connection", "TE", "Trailer", "Transfer-Encoding", "Upgrade"))
 DROP_REQUEST = HOP_BY_HOP | {"host", "content-length", "authorization"}
 DROP_RESPONSE = HOP_BY_HOP
+# No read timeout: a long prefill sends nothing for minutes. A remote that vanishes
+# without a reset (power loss, Tailscale path gone) is caught by the health monitor
+# instead, which aborts the requests in flight to it (UpstreamAborted).
 UPSTREAM_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_read=None, connect=10)
+
+
+class UpstreamAborted(Exception):
+    """The backend was declared down while a request to it was in flight."""
+
+    def __str__(self) -> str:
+        return "the backend went down (health checks failing)"
+
+
+async def _until(aw, abort: asyncio.Future | None):
+    """Await aw, or raise UpstreamAborted (cancelling aw) once abort is done."""
+    if abort is None:
+        return await aw
+    task = asyncio.ensure_future(aw)
+    try:
+        await asyncio.wait({task, abort}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        task.cancel()
+        raise
+    if task.done():
+        return task.result()
+    task.cancel()
+    await asyncio.wait({task})
+    raise UpstreamAborted()
 
 
 def pick_backend(remote_state: str) -> Literal["remote", "local"]:
@@ -78,6 +105,17 @@ def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: Lo
                 log.info("API key loaded from %s", cfg.key_file)
         return auth["key"]
     upstream_session: list[aiohttp.ClientSession] = []  # set on startup
+    remote_aborts: set[asyncio.Future] = set()  # one per request in flight to the remote
+
+    def abort_remote() -> None:
+        if remote_aborts:
+            log.warning("remote went down: aborting %d request(s) in flight to it",
+                        len(remote_aborts))
+        for fut in remote_aborts:
+            if not fut.done():
+                fut.set_result(None)
+
+    health.add_down_listener(abort_remote)
 
     async def session_ctx(app: web.Application) -> AsyncIterator[None]:
         # Created inside the running loop; closed last (other cleanups run before it).
@@ -137,11 +175,24 @@ def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: Lo
         headers = _drop(request.headers, DROP_REQUEST)
         headers.append(("Authorization", f"Bearer {key}"))
         url = URL(base_url + request.raw_path, encoded=True)
+        abort = asyncio.get_running_loop().create_future() if backend == "remote" else None
+        if abort is not None:
+            remote_aborts.add(abort)
         try:
-            upstream = await upstream_session[0].request(
+            return await _relay(request, url, headers, body, backend, abort)
+        finally:
+            if abort is not None:
+                remote_aborts.discard(abort)
+                abort.cancel()
+
+    async def _relay(request: web.Request, url: URL, headers: list[tuple[str, str]],
+                     body: bytes, backend: str,
+                     abort: asyncio.Future | None) -> web.StreamResponse:
+        try:
+            upstream = await _until(upstream_session[0].request(
                 request.method, url, headers=headers, data=body or None,
-                allow_redirects=False, timeout=UPSTREAM_TIMEOUT)
-        except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as e:
+                allow_redirects=False, timeout=UPSTREAM_TIMEOUT), abort)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, UpstreamAborted) as e:
             log.warning("upstream %s unreachable: %r", backend, e)
             return error_response(502, "upstream_unreachable",
                                   f"{backend} backend unreachable: {e}",
@@ -155,8 +206,9 @@ def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: Lo
             await resp.prepare(request)
             while True:
                 try:
-                    chunk = await upstream.content.readany()
-                except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as e:
+                    chunk = await _until(upstream.content.readany(), abort)
+                except (aiohttp.ClientError, OSError, asyncio.TimeoutError,
+                        UpstreamAborted) as e:
                     # Upstream failed after headers were sent: no retry; cut the client off.
                     log.warning("upstream %s failed mid-response: %r", backend, e)
                     if request.transport is not None:

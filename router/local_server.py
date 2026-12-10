@@ -39,7 +39,11 @@ class LocalServer:
         pid_path: Path,
         stop_grace_s: float = 15.0,
         env: dict[str, str] | None = None,
+        drain_timeout_s: float | None = None,
     ) -> None:
+        """drain_timeout_s: how long a requested stop waits for in-flight requests
+        before terminating anyway (None: no limit). A hung llama-server would
+        otherwise hold its lease, and so the stop, forever."""
         self.cmd_factory = cmd_factory
         self.port = port
         self.ready_timeout_s = ready_timeout_s
@@ -47,6 +51,7 @@ class LocalServer:
         self.log_path = Path(log_path)
         self.pid_path = Path(pid_path)
         self.stop_grace_s = stop_grace_s
+        self.drain_timeout_s = drain_timeout_s
         self.env: dict[str, str] = dict(env) if env is not None else {}
 
         self._state: State = "stopped"
@@ -58,6 +63,7 @@ class LocalServer:
         self._last_error: str | None = None
         self._start_task: asyncio.Task | None = None
         self._stop_task: asyncio.Task | None = None
+        self._draining = False
         self._watch_task: asyncio.Task | None = None
         self._closed = False
 
@@ -104,18 +110,20 @@ class LocalServer:
         while True:
             if self._closed:
                 raise LocalServerError("router is shutting down")
-            if waited and abandon is not None and abandon():
-                return False
             stop = self._stop_task
+            if (waited or stop is not None) and abandon is not None and abandon():
+                return False
             if stop is not None:
                 # A stop is draining or terminating: let it finish, then start fresh.
+                # (If it is called off by cancel_stop(), the server is still ready.)
                 waited = True
                 try:
                     await asyncio.shield(stop)
                 except asyncio.CancelledError:
-                    if stop.cancelled():  # the stop was cancelled by close()
+                    if not stop.cancelled():  # this caller was cancelled
+                        raise
+                    if self._closed:  # the stop was cancelled by close()
                         raise LocalServerError("router is shutting down") from None
-                    raise
                 except Exception:
                     pass
                 continue
@@ -157,7 +165,24 @@ class LocalServer:
                 return
             self._stop_task = asyncio.create_task(self._stop(drain=True))
             self._stop_task.add_done_callback(_consume_exception)
-        await asyncio.shield(self._stop_task)
+        stop = self._stop_task
+        try:
+            await asyncio.shield(stop)
+        except asyncio.CancelledError:
+            if not stop.cancelled() or self._closed:
+                raise
+            # Called off by cancel_stop(): the server keeps running.
+
+    def cancel_stop(self) -> bool:
+        """Call off a requested stop that is still draining (e.g. the remote went down
+        again). Returns True if one was called off; a stop already terminating the
+        process goes on."""
+        stop = self._stop_task
+        if stop is None or stop.done() or not self._draining:
+            return False
+        log.info("local server stop called off")
+        stop.cancel()
+        return True
 
     async def idle_watch(self) -> None:
         """Forever: stop the server once it has been idle for idle_timeout_s."""
@@ -263,11 +288,21 @@ class LocalServer:
                                 f"{self._log_tail()}")
             log.warning("%s", self._last_error)
 
+    async def _drain(self) -> None:
+        while self._in_flight > 0:
+            await self._idle.wait()
+
     async def _stop(self, drain: bool) -> None:
         try:
             if drain:
-                while self._in_flight > 0:
-                    await self._idle.wait()
+                self._draining = True
+                try:
+                    await asyncio.wait_for(self._drain(), self.drain_timeout_s)
+                except asyncio.TimeoutError:
+                    log.warning("local server: %d request(s) still running after %gs; "
+                                "stopping anyway", self._in_flight, self.drain_timeout_s)
+                finally:
+                    self._draining = False
             proc = self._proc
             if proc is None:
                 return

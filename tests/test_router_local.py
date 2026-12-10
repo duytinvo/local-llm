@@ -164,16 +164,49 @@ async def test_arrival_while_draining_waits_then_restarts(make):
     assert s.state == "ready" and s.pid != old and fake_pids(s.port) == [s.pid]
 
 
-async def test_arrival_while_draining_abandons_if_remote_back(make):
-    # The remote came back (the reason for the stop): don't cold-start a new server.
+async def test_arrival_while_draining_abandons_at_once_if_remote_back(make):
+    # The remote came back (the reason for the stop): don't wait for the drain (a hung
+    # request could hold it for long) and don't cold-start a new server.
     s = make(); await s.ensure_ready()
     async with s.lease():
         stop = asyncio.create_task(s.request_stop()); await asyncio.sleep(0.1)
-        arrival = asyncio.create_task(s.ensure_ready(abandon=lambda: True))
-        await asyncio.sleep(0.1); assert not arrival.done()
+        arrival = await asyncio.wait_for(s.ensure_ready(abandon=lambda: True), 1)
+        assert arrival is False and not stop.done()
     await stop
-    assert await arrival is False
     assert s.state == "stopped" and s.pid is None and fake_pids(s.port) == []
+
+
+async def test_drain_timeout_stops_despite_hung_request(make):
+    s = make(); s.drain_timeout_s = 0.3; await s.ensure_ready()
+    async with s.lease():  # a request that never finishes
+        await asyncio.wait_for(s.request_stop(), 5)
+        assert s.state == "stopped" and fake_pids(s.port) == []
+
+
+async def test_cancel_stop_while_draining_keeps_server(make):
+    s = make(); await s.ensure_ready(); old = s.pid
+    async with s.lease():
+        stop = asyncio.create_task(s.request_stop()); await asyncio.sleep(0.1)
+        waiter = asyncio.create_task(s.ensure_ready()); await asyncio.sleep(0.1)
+        assert s.cancel_stop() is True
+        await asyncio.wait_for(stop, 1)  # returns normally
+        assert await asyncio.wait_for(waiter, 1) is True
+    assert s.state == "ready" and s.pid == old and fake_pids(s.port) == [old]
+    assert s.cancel_stop() is False  # nothing to call off
+    await s.request_stop()  # a later stop still works
+    assert s.state == "stopped" and fake_pids(s.port) == []
+
+
+async def test_cancel_stop_does_not_interrupt_terminate(make):
+    s = make(); await s.ensure_ready()
+    stop = asyncio.create_task(s.request_stop()); await asyncio.sleep(0)
+    for _ in range(100):
+        if s.state == "stopping":
+            break
+        await asyncio.sleep(0.01)
+    assert s.cancel_stop() is False
+    await stop
+    assert s.state == "stopped" and fake_pids(s.port) == []
 
 
 async def test_ensure_ready_returns_true_and_ignores_abandon_without_wait(make):

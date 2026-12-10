@@ -83,6 +83,9 @@ def build_args(p: MacPreset, port: int, key_file: Path) -> list[str]:
         a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(p.mtp_n)]
     if p.engram == "cpu":
         a += ["-ot", "per_layer_token_embd=CPU", "-lm", "none"]
+    # Keep large tensors (the engram table) resident: llama.cpp's default lazy-mode
+    # (auto) reads tensors over 4 GiB from disk on demand.
+    a += ["--lazy-mode", "off"]
     return a
 
 
@@ -98,6 +101,20 @@ def check_files(p: MacPreset, cfg: "RouterConfig", key: bool = True) -> MacPrese
     return p
 
 
+def download_spec(p: MacPreset, models_dir: Path = ROOT / "models" / "qwen4-35b-a3b"
+                  ) -> tuple[str, str]:
+    """(quant, mmproj file name) for scripts/download.sh, from the preset's paths.
+
+    The model must be models_dir/<quant>/<file>.gguf and the mmproj models_dir/<file>,
+    which is where download.sh puts them."""
+    models_dir = Path(models_dir)
+    if p.model.parent.parent != models_dir:
+        raise PresetError(f"MODEL {p.model} is not in {models_dir}/<quant>/")
+    if p.mmproj.parent != models_dir:
+        raise PresetError(f"MMPROJ {p.mmproj} is not in {models_dir}/")
+    return p.model.parent.name, p.mmproj.name
+
+
 def local_problem(cfg: "RouterConfig") -> str | None:
     """Why the local server could not start right now (bad preset or missing files),
     or None. Never raises; the API key is reported separately."""
@@ -106,3 +123,28 @@ def local_problem(cfg: "RouterConfig") -> str | None:
     except (OSError, ValueError) as e:
         return str(e)
     return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """python -m router.presets download-spec [PRESETS_FILE]: print "<quant> <mmproj>"
+    for the preset's model (used by scripts/setup_mac.sh)."""
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(prog="python -m router.presets")
+    ap.add_argument("command", choices=["download-spec"])
+    ap.add_argument("presets_file", nargs="?", type=Path,
+                    default=ROOT / "config" / "presets.mac.env")
+    args = ap.parse_args(argv)
+    try:
+        # The model and mmproj are shared by all presets; any name loads them.
+        quant, mmproj = download_spec(load_preset(args.presets_file, NAMES[0]))
+    except (OSError, ValueError) as e:
+        print(f"{args.presets_file}: {e}", file=sys.stderr)
+        return 1
+    print(quant, mmproj)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -133,6 +133,8 @@ tests/test_router_*.py     # unit tests, no GPU, no network
 | `HEALTH_INTERVAL_S` | `5` | 3090 health-check period. |
 | `HEALTH_FAILS_DOWN` | `2` | Consecutive failed checks before the 3090 is marked down. |
 | `LOCAL_READY_TIMEOUT_S` | `180` | Max wait for the local server to answer `/health`. |
+| `HEALTH_UP_CONFIRM` | `3` | Consecutive successful checks before the local server is stopped for the 3090 (routing switches back at the first). |
+| `LOCAL_DRAIN_TIMEOUT_S` | `600` | How long a stop waits for running local requests before stopping anyway. |
 
 The API key is the same file as on Linux, `~/.config/local-llm/key` (0600). The 3090 is
 not set up yet, so the Mac generates it (user's decision) and the user copies it to the
@@ -167,6 +169,8 @@ like `serve.sh --dry-run`):
 [--spec-type draft-mtp --spec-draft-n-max MTP_N]      if MTP_N > 0
 [-ot per_layer_token_embd=CPU -lm none]               if ENGRAM=cpu
                      (-lm none replaces --no-mmap, which llama.cpp removed in Dec 2026)
+--lazy-mode off       always: the default (auto) reads tensors over 4 GiB, such as the
+                      engram table, from disk on demand instead of keeping them resident
 ```
 
 States: `stopped → starting → ready → stopping → stopped`.
@@ -178,10 +182,13 @@ States: `stopped → starting → ready → stopping → stopped`.
   request tries again).
 - **In-flight count:** incremented when a request is forwarded locally, decremented when
   its response finishes or the client disconnects.
-- **Stop:** when idle for `IDLE_TIMEOUT_S`, or when the 3090 becomes healthy, wait until
-  in-flight is 0, then SIGTERM, then SIGKILL after 15 s. New requests during
-  `stopping` follow normal routing (to the 3090 if it is up; otherwise they wait for the
-  stop to finish and trigger a fresh start).
+- **Stop:** when idle for `IDLE_TIMEOUT_S`, or when the 3090 has passed
+  `HEALTH_UP_CONFIRM` checks in a row, wait until in-flight is 0 (at most
+  `LOCAL_DRAIN_TIMEOUT_S`, so a hung request can't hold it forever), then SIGTERM, then
+  SIGKILL after 15 s. If the 3090 goes down again while the stop is still draining, the
+  stop is called off and the server keeps running. New requests during a stop follow
+  normal routing: to the 3090 at once if it is up; otherwise they wait for the stop to
+  finish and trigger a fresh start.
 - **Logs:** llama-server stdout/stderr to `logs/local-server.log` (rotated per start).
 - **Port in use** at start (something already on `LOCAL_PORT`): fail with a clear 503,
   don't adopt an unknown process.
@@ -199,7 +206,12 @@ woke), the next request triggers an immediate check and waits for it (≤ 3 s) b
 routing, so it doesn't route on stale state. (Builder's call, chosen to keep choice A from
 erroring on every wake.)
 
-On a down→up transition, ask the local server to stop (drain first).
+Once the 3090 has answered `HEALTH_UP_CONFIRM` checks in a row, ask the local server to
+stop (drain first). Not at the first success: a flapping 3090 would otherwise unload and
+reload the 20 GB local model each time. When the state becomes down: call off a stop that
+is still draining, and abort requests in flight to the 3090 (a 502 before the response
+headers, a cut-off stream after), since a 3090 that lost power or its network path sends
+no reset and those requests would otherwise wait forever.
 
 ### Request routing (`router/app.py`)
 

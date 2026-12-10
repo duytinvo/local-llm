@@ -7,6 +7,12 @@ import pytest
 SETUP = Path(__file__).resolve().parent.parent / "scripts" / "setup_mac.sh"
 
 
+def _bash_is_32() -> bool:
+    out = subprocess.run(["/bin/bash", "--version"], capture_output=True, text=True).stdout
+    return "version 3.2." in out
+
+
+@pytest.mark.skipif(not _bash_is_32(), reason="/bin/bash is not bash 3.2 (macOS's)")
 def test_setup_parses_in_bash32():
     assert subprocess.run(["/bin/bash", "-n", str(SETUP)]).returncode == 0
 
@@ -28,3 +34,10 @@ def test_setup_key_and_models_are_safe():
     assert 'mv -n "$f"' in text
     assert '[ ! -s "$KEY_DIR/key" ]' in text
     assert "key.tmp" in text
+
+
+def test_setup_fetches_the_presets_model():
+    text = SETUP.read_text()
+    assert "router.presets download-spec" in text
+    assert 'download.sh --quant "$QUANT" --mmproj "$MMPROJ"' in text
+    assert "UD-IQ4_XS" not in text  # no quant hard-coded apart from the preset
