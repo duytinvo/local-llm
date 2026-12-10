@@ -1,5 +1,7 @@
 # Local Model Server Implementation Plan
 
+> **SUPERSEDED** by sub-project 1a (`docs/superpowers/specs/2026-12-09-3090-baseline-design.md`). Do not execute.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Serve Qwen4-35B-A3B (UD-Q4_K_XL + vision) on the local RTX 3090 through an OpenAI-compatible endpoint at `http://127.0.0.1:8080/v1`, with tuned presets, tests, and a boot-time systemd service.

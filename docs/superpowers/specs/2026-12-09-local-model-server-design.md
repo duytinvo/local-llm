@@ -1,7 +1,7 @@
 # Local Model Server — Design (Sub-project 1)
 
 Date: 2026-12-09
-Status: Approved
+Status: Superseded by 2026-12-09-3090-baseline-design.md
 
 ## Context
 
