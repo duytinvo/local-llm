@@ -8,3 +8,5 @@ numpy>=2.0
 pyyaml>=6
 tqdm>=4
 regex>=2024
+# Strata's HTTP front (strata/terminal/serve/server.py, scripts/serve_strata.sh); Pillow and psutil are optional there
+jinja2>=3.1
