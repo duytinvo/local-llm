@@ -18,7 +18,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 
 ```
  Mac app ──► router :8080 ──(3090 up)──► https://<linux-host>.<tailnet>.ts.net ──► llama-server :8080 (3090)
-                         └─(3090 down)─► llama-server :8081 (Metal, started on demand)
+                         └─(3090 down)─► Strata :8081 (Metal, started on demand; llama-server if Strata fails)
 ```
 
 ## Status
@@ -26,7 +26,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 | Sub-project | What | State |
 |---|---|---|
 | 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
-| 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max |
+| 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
 | 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | later, if the benchmarks justify it |
 
 Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
@@ -112,7 +112,7 @@ Apple silicon. `setup_mac.sh` is idempotent, bash 3.2-safe and never runs sudo: 
 any sudo commands (GPU wired-memory limit) as TODOs at the end.
 
 ```bash
-scripts/setup_mac.sh          # venv, llama.cpp (Metal), key, preset's model files, GPU limit, Tailscale check
+scripts/setup_mac.sh          # venv, llama.cpp (Metal), Strata, key, preset's model files, GPU limit, Tailscale check
 echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.env
 .venv/bin/python scripts/router_service.py install   # launchd agent: starts the router at login
 .venv/bin/python scripts/router_service.py status
@@ -132,6 +132,28 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   |---|---|---|---|---|
   | 91 / 78 | 139 | 114 tok/s, 20 s to first token | 84 tok/s, 82 s to first token | ~26 GiB |
 
+- **Local engine:** `LOCAL_ENGINE` in `config/router.env` is `strata` (default) or `llama.cpp`.
+  Other settings: `STRATA_BIN` (default `~/.local/bin/strata`), `STRATA_PROFILE` (default
+  `config/strata.mac.json`, generated and git-ignored) and `STRATA_READY_TIMEOUT_S` (300).
+  Strata counts as ready when `/health` returns 200 with `"loaded": true`.
+- **Strata setup:** step 5b of `setup_mac.sh` installs Strata (its `install.sh`, user-space)
+  if missing, fetches `mmproj-BF16.gguf` (checksum-verified) into the model folder, prepares
+  Strata's data from our model files, generates `config/strata.mac.json`, scrubs plain-text
+  keys from Strata's saved launch configs, and prints the Strata version. Failures there
+  are non-fatal: the router falls back to llama.cpp.
+- **Fallback to llama.cpp:** if Strata fails to start (exits while loading, isn't ready within
+  `STRATA_READY_TIMEOUT_S`, the binary or profile is missing, or the profile is stale after
+  `strata update`) or exits on its own after becoming ready, the router switches to
+  llama-server and stays on it until the router restarts. A missing key, a port in use or a
+  router shutdown don't trigger the switch. `/router/status` shows `local.engine`
+  (`configured`, `in_use`, `fallback_reason`), and `local.problem` names a Strata problem
+  with "(falls back to llama.cpp)".
+- **The key and Strata:** the key reaches Strata only through the `STRATA_API_KEY`
+  environment variable, never argv or a file the router writes. The run profile for each
+  start is `logs/strata-run.json` (mode 0600, no key).
+- **Updating Strata is manual:** run `strata update`, re-run `scripts/setup_mac.sh` (until
+  then a version mismatch makes the profile stale and the router falls back), then re-run
+  the bench. Strata numbers: `docs/benchmarks.md`.
 - **Status:** `curl -s 127.0.0.1:8080/router/status` shows remote health, local server
   state, and where requests are going. Every response carries an `X-Router-Backend:
   remote|local` header.
