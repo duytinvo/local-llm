@@ -66,6 +66,6 @@ def test_config_missing_files_gives_defaults(tmp_path):
 
 def test_committed_files_load(tmp_path):
     c = load_config(local_file=tmp_path / "none", environ={})
-    assert c.remote_url == "" and c.local_preset == "long"
+    assert c.remote_url == "" and c.local_preset == "max"
     p = load_preset(c.presets_file, c.local_preset)
-    assert p.ctx == 131072
+    assert p.ctx == 196608
