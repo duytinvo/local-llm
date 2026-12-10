@@ -175,7 +175,7 @@ S1/S2 count as matched, and toward the recommendation criteria, when:
   Experts, attention, shared experts, token embedding and output head all keep their exact types.
   The differences, accepted as "matched" and listed in the report:
   - 80 router tensors F32 → BF16 (values already BF16-exact; lossless).
-  - 192 small projections (`hc_*_down_inject` Q8_0, `hc_*_up` Q6_K, `ssm_beta_alpha` Q8_0,
+  - 192 small projections (`hc_*_down_inject` Q8_0, `hc_*_up` Q6_K (Q8_0 in UD-IQ3_XXS), `ssm_beta_alpha` Q8_0,
     `output_hc_*` Q8_0) → BF16; max abs error 0.0156, ~0.65 GiB total. BF16 is larger, so this
     cannot make Strata look faster than it is.
   The pack check treats exactly these tensor-name patterns and target type as accepted, and still
