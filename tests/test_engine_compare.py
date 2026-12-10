@@ -68,7 +68,7 @@ def test_configs_exact():
     c = ec.CONFIGS
     assert list(c) == ["strata", "llama.cpp-max", "llama.cpp-np2", "ollama-1", "ollama-2"]
     assert (c["strata"].engine, c["strata"].port, c["strata"].ctx) == ("strata", 8081, 196608)
-    assert c["strata"].extra == {"quant": "UD-IQ4_XS", "spec": 3, "spec_min_p": 0.35}
+    assert dict(c["strata"].extra) == {"quant": "UD-IQ4_XS", "spec": 3, "spec_min_p": 0.35}
     assert (c["llama.cpp-max"].port, c["llama.cpp-max"].preset,
             c["llama.cpp-max"].parallel) == (8082, "max", 1)
     assert (c["llama.cpp-np2"].port, c["llama.cpp-np2"].preset,
@@ -118,7 +118,7 @@ def test_verdict_all_pass():
     assert all(c.passed is True for c in v.criteria.values()), v.criteria
     assert set(v.criteria) == {"decode_code", "decode_prose", "decode_long100k",
                                "ttft_long100k", "context_long100k", "two_agents",
-                               "chat_behind_doc", "swap", "live_checks"}
+                               "chat_behind_doc", "swap", "function"}
 
 
 def test_decode_below_085_fails():
@@ -192,30 +192,30 @@ def test_live_check_fail_fails():
     r = _all_pass()
     r["ollama-2"].live["parallel_tools"] = "FAIL only one tool call"
     v = ec.verdict(r)
-    assert _failed(v) == ["live_checks"] and v.overall is False
-    assert "parallel_tools" in v.criteria["live_checks"].detail
+    assert _failed(v) == ["function"] and v.overall is False
+    assert "parallel_tools" in v.criteria["function"].detail
 
 
 def test_auth_required_is_needs_proxy_not_fail():
     r = _all_pass()
     r["ollama-2"].live["auth_required"] = "needs proxy"
     v = ec.verdict(r)
-    assert v.criteria["live_checks"].passed is True and v.overall is True
-    assert "needs proxy" in v.criteria["live_checks"].detail
+    assert v.criteria["function"].passed is True and v.overall is True
+    assert "needs proxy" in v.criteria["function"].detail
 
 
 def test_needs_proxy_only_allowed_for_auth_required():
     r = _all_pass()
     r["ollama-2"].live["stream_tools"] = "needs proxy"
-    assert ec.verdict(r).criteria["live_checks"].passed is False
+    assert ec.verdict(r).criteria["function"].passed is False
 
 
 def test_missing_required_live_check_is_undecided():
     r = _all_pass()
     del r["ollama-2"].live["thinking_off"]
     v = ec.verdict(r)
-    assert v.criteria["live_checks"].passed is None and v.overall is False
-    assert "thinking_off" in v.criteria["live_checks"].detail
+    assert v.criteria["function"].passed is None and v.overall is False
+    assert "thinking_off" in v.criteria["function"].detail
 
 
 def test_verdict_uses_single_config():
@@ -255,15 +255,65 @@ def test_missing_strata_workload_is_undecided():
     assert v.criteria["decode_code"].passed is None and v.overall is False
 
 
-def test_missing_ollama2_is_undecided_with_error():
+def test_ollama2_run_error_fails():
+    """Not fitting / not starting is a result (spec Risks), not undecided."""
     r = _all_pass()
     r["ollama-2"] = ec.ConfigResult(config=ec.CONFIGS["ollama-2"], version=None, workloads={},
                                     scenarios={}, live={}, memory={},
                                     error="did not start: out of memory", notes=[])
     v = ec.verdict(r)
     assert v.overall is False
+    assert all(c.passed is False for c in v.criteria.values()), v.criteria
+    for c in v.criteria.values():
+        assert c.detail == "ollama-2 did not run: did not start: out of memory"
+    line = ec.overall_line(v)
+    assert "FAIL" in line and "did not start: out of memory" in line
+
+
+def test_ollama2_run_error_keeps_measured_values():
+    """A run that errored late: values that were measured are still judged on their merits."""
+    r = _all_pass()
+    r["ollama-2"].error = "server died during live checks"
+    r["ollama-2"].live = {}
+    v = ec.verdict(r)
+    assert v.criteria["decode_code"].passed is True
+    assert v.criteria["function"].passed is False
+    assert "server died during live checks" in v.criteria["function"].detail
+    assert "server died during live checks" in ec.overall_line(v)
+
+
+def test_ollama2_absent_is_undecided():
+    r = _all_pass()
+    del r["ollama-2"]
+    v = ec.verdict(r)
+    assert v.overall is False
     assert all(c.passed is None for c in v.criteria.values())
-    assert "out of memory" in v.criteria["decode_code"].detail
+    assert "undecided" in ec.overall_line(v).lower()
+
+
+def test_missing_strata_baseline_with_ollama2_error():
+    """Strata missing stays undecided only where the candidate value itself exists; an errored
+    candidate fails regardless."""
+    r = _all_pass()
+    del r["strata"]
+    r["ollama-2"] = ec.ConfigResult(config=ec.CONFIGS["ollama-2"], version=None, workloads={},
+                                    scenarios={}, live={}, memory={}, error="boom", notes=[])
+    v = ec.verdict(r)
+    assert all(c.passed is False for c in v.criteria.values()), v.criteria
+
+
+def test_tool_workload_failure_fails_function():
+    r = _all_pass()
+    r["ollama-2"].workloads["tool"].update(ok=False, error="no tool call in response")
+    v = ec.verdict(r)
+    assert _failed(v) == ["function"] and v.overall is False
+    assert "tool" in v.criteria["function"].detail
+    assert "no tool call in response" in v.criteria["function"].detail
+
+
+def test_configs_hashable():
+    assert hash(ec.CONFIGS["strata"]) == hash(ec.CONFIGS["strata"])
+    assert len({c for c in ec.CONFIGS.values()}) == 5
 
 
 def test_overall_line():
@@ -314,6 +364,12 @@ def test_summary_lists_failures_with_reason():
     assert "FAIL only one tool call" in text
     assert "APITimeoutError: boom" in text
     assert "FAIL" in ec.overall_line(ec.verdict(r))
+
+
+def test_summary_escapes_meta_date():
+    r = _all_pass()
+    text = ec.render_summary(r, ec.verdict(r), {**META, "date": "a|b"})
+    assert "- date: a\\|b" in text
 
 
 def test_summary_undecided_shown():

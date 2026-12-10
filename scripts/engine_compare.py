@@ -14,7 +14,7 @@ This part is pure (configs, verdict, summary); the runtime that starts engines c
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,13 +41,13 @@ class EngineConfig:
     parallel: int  # slots
     preset: str | None  # serve.sh / Strata preset label
     candidate: bool  # the config the verdict is judged on
-    extra: dict = field(default_factory=dict)
+    extra: tuple[tuple[str, object], ...] = ()  # (key, value) pairs; a tuple keeps it hashable
 
 
 CONFIGS: dict[str, EngineConfig] = {
     c.name: c for c in [
         EngineConfig("strata", "strata", 8081, 196608, 1, "max", False,
-                     {"quant": "UD-IQ4_XS", "spec": 3, "spec_min_p": 0.35}),
+                     (("quant", "UD-IQ4_XS"), ("spec", 3), ("spec_min_p", 0.35))),
         EngineConfig("llama.cpp-max", "llama.cpp", 8082, 196608, 1, "max", False),
         # serve.sh long with -np 2: each slot >= 131072 (unified KV if needed).
         EngineConfig("llama.cpp-np2", "llama.cpp", 8082, 131072, 2, "long", False),
@@ -120,6 +120,7 @@ class Verdict:
     criteria: dict[str, Criterion]  # the candidate's (ollama-2)
     informational: dict[str, dict[str, Criterion]]  # config -> criteria, not part of overall
     overall: bool  # True only if every criterion passed
+    error: str | None = None  # the candidate's run error, if it was attempted and failed
 
     @property
     def undecided(self) -> list[str]:
@@ -135,6 +136,16 @@ class Verdict:
 def _missing(who: str, res: ConfigResult | None, what: str) -> str:
     why = f" (run error: {res.error})" if res is not None and res.error else ""
     return f"{who} {what} missing{why}"
+
+
+def _absent(label: str, threshold: str, value: str, baseline: str, who: str,
+            cand: ConfigResult | None, what: str) -> Criterion:
+    """The judged config's value is missing. If it was attempted and errored (did not start, did
+    not fit, died) that is a result: FAIL. With no ConfigResult at all: undecided."""
+    if cand is not None and cand.error:
+        return Criterion(label, threshold, value, baseline, None, False,
+                         f"{who} did not run: {cand.error}")
+    return Criterion(label, threshold, value, baseline, None, None, f"{who} {what} missing")
 
 
 def _record(res: ConfigResult | None, workload: str) -> dict | None:
@@ -161,19 +172,17 @@ def _relative(label: str, cand: ConfigResult | None, base: ConfigResult | None, 
     threshold = f"{'≤' if at_most else '≥'} {limit:.2f}× Strata"
     c, b = _record(cand, workload), _record(base, workload)
     value, baseline = _v((c or {}).get(key)), _v((b or {}).get(key))
+    if not c:
+        return _absent(label, threshold, value, baseline, who, cand, f"{workload} {key}")
     if not b or not b.get("ok") or b.get(key) is None:
         return Criterion(label, threshold, value, baseline, None, None,
                          _missing("Strata baseline", base, f"{workload} {key}"))
-    if not c:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, f"{workload} {key}"))
     if not c.get("ok"):
         return Criterion(label, threshold, value, baseline, None, False,
                          f"{workload} failed: {_rec_error(c)}")
     r = _ratio(c, b, key)
     if r is None:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, f"{workload} {key}"))
+        return _absent(label, threshold, value, baseline, who, cand, f"{workload} {key}")
     ok = r <= limit + _EPS if at_most else r >= limit - _EPS
     return Criterion(label, threshold, value, baseline, r, ok,
                      f"{workload} {key} {value} vs {baseline} ({_fmt_ratio(r)})")
@@ -185,8 +194,7 @@ def _context(cand: ConfigResult | None, who: str) -> Criterion:
     c = _record(cand, "long100k")
     value = _v((c or {}).get("prompt_tokens"))
     if not c:
-        return Criterion(label, threshold, value, "—", None, None,
-                         _missing(who, cand, "long100k"))
+        return _absent(label, threshold, value, "—", who, cand, "long100k")
     pt = c.get("prompt_tokens")
     if not c.get("ok"):
         return Criterion(label, threshold, value, "—", None, False,
@@ -204,19 +212,17 @@ def _two_agents(cand: ConfigResult | None, base: ConfigResult | None, who: str) 
     label, threshold = "two_agents wall time", f"≤ {limit:.2f}× Strata"
     c, b = _scenario(cand, "two_agents"), _scenario(base, "two_agents")
     value, baseline = _v((c or {}).get("wall_s")), _v((b or {}).get("wall_s"))
+    if not c:
+        return _absent(label, threshold, value, baseline, who, cand, "two_agents")
     if not b or not b.get("ok") or not b.get("wall_s"):
         return Criterion(label, threshold, value, baseline, None, None,
                          _missing("Strata baseline", base, "two_agents"))
-    if not c:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, "two_agents"))
     if not c.get("ok"):
         return Criterion(label, threshold, value, baseline, None, False,
                          f"two_agents failed: {_scenario_errors(c)}")
     r = _ratio(c, b, "wall_s")
     if r is None:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, "two_agents wall_s"))
+        return _absent(label, threshold, value, baseline, who, cand, "two_agents wall_s")
     return Criterion(label, threshold, value, baseline, r, r <= limit + _EPS,
                      f"wall {value} s vs {baseline} s ({_fmt_ratio(r)})")
 
@@ -233,14 +239,13 @@ def _chat(cand: ConfigResult | None, base: ConfigResult | None, who: str) -> Cri
     ttft = _prose_ttft(c)
     value, baseline = _v(ttft), _v(_prose_ttft(b))
     if not c:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, "chat_behind_doc"))
+        return _absent(label, threshold, value, baseline, who, cand, "chat_behind_doc")
     if not c.get("ok"):
         return Criterion(label, threshold, value, baseline, None, False,
                          f"chat_behind_doc failed: {_scenario_errors(c)}")
     if ttft is None:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, "chat_behind_doc prose TTFT"))
+        return _absent(label, threshold, value, baseline, who, cand,
+                       "chat_behind_doc prose TTFT")
     return Criterion(label, threshold, value, baseline, None, ttft <= limit + _EPS,
                      f"prose TTFT {ttft} s (Strata {baseline} s)")
 
@@ -252,18 +257,21 @@ def _swap(cand: ConfigResult | None, base: ConfigResult | None, who: str) -> Cri
     value = _v(swap)
     baseline = _v(None if base is None else (base.memory or {}).get("own_swap_mib"))
     if swap is None:
-        return Criterion(label, threshold, value, baseline, None, None,
-                         _missing(who, cand, "own swap"))
+        return _absent(label, threshold, value, baseline, who, cand, "own swap")
     return Criterion(label, threshold, value, baseline, None, swap <= limit,
                      f"peak own swap {swap} MiB")
 
 
-def _live(cand: ConfigResult | None, who: str) -> Criterion:
-    label = "live checks"
+def _function(cand: ConfigResult | None, who: str) -> Criterion:
+    """Function: the `tool` workload (if run) and the live checks."""
+    label = "function: tool workload and live checks"
     threshold = "all ok (auth_required may need a proxy)"
     live = {} if cand is None else (cand.live or {})
     bad = {k: v for k, v in live.items()
            if v != "ok" and not (v == NEEDS_PROXY and k in PROXY_OK_LIVE)}
+    tool = _record(cand, "tool")
+    if tool and not tool.get("ok"):
+        bad = {"tool workload": f"FAIL {_rec_error(tool)}", **bad}
     proxy = [k for k, v in live.items() if v == NEEDS_PROXY and k in PROXY_OK_LIVE]
     missing = [k for k in REQUIRED_LIVE if k not in live]
     value = f"{sum(v == 'ok' for v in live.values())}/{len(live)} ok" if live else "—"
@@ -271,8 +279,8 @@ def _live(cand: ConfigResult | None, who: str) -> Criterion:
         return Criterion(label, threshold, value, "—", None, False,
                          "; ".join(f"{k}: {v}" for k, v in bad.items()))
     if missing:
-        return Criterion(label, threshold, value, "—", None, None,
-                         _missing(who, cand, "live checks " + ", ".join(missing)))
+        return _absent(label, threshold, value, "—", who, cand,
+                       "live checks " + ", ".join(missing))
     detail = "all ok" + "".join(f"; {k}: {NEEDS_PROXY}" for k in proxy)
     return Criterion(label, threshold, value, "—", None, True, detail)
 
@@ -289,15 +297,17 @@ def evaluate(cand: ConfigResult | None, base: ConfigResult | None,
     out["two_agents"] = _two_agents(cand, base, who)
     out["chat_behind_doc"] = _chat(cand, base, who)
     out["swap"] = _swap(cand, base, who)
-    out["live_checks"] = _live(cand, who)
+    out["function"] = _function(cand, who)
     return out
 
 
 def verdict(results: dict[str, ConfigResult]) -> Verdict:
     base = results.get(BASELINE)
-    criteria = evaluate(results.get(CANDIDATE), base, CANDIDATE)
+    cand = results.get(CANDIDATE)
+    criteria = evaluate(cand, base, CANDIDATE)
     info = {n: evaluate(results[n], base, n) for n in INFORMATIONAL if n in results}
-    return Verdict(criteria, info, all(c.passed is True for c in criteria.values()))
+    return Verdict(criteria, info, all(c.passed is True for c in criteria.values()),
+                   None if cand is None else cand.error)
 
 
 def _result_word(passed: bool | None) -> str:
@@ -310,7 +320,8 @@ def overall_line(v: Verdict) -> str:
         return f"**{q} PASS**: every criterion of the verdict bar holds."
     if v.failed:
         extra = f"; undecided: {', '.join(v.undecided)}" if v.undecided else ""
-        return f"**{q} FAIL**: failed {', '.join(v.failed)}{extra}."
+        ran = f"{CANDIDATE} did not run: {v.error}; " if v.error else ""
+        return f"**{q} FAIL**: {ran}failed {', '.join(v.failed)}{extra}."
     return f"**{q} undecided**: missing values for {', '.join(v.undecided)}."
 
 
@@ -325,7 +336,7 @@ def _config_section(res: ConfigResult) -> list[str]:
     L = [f"## {c.name}", "",
          f"{c.engine} {_v(res.version)}, port {c.port}, ctx {c.ctx} per slot, "
          f"{c.parallel} slot(s), preset {_v(c.preset)}"
-         + (f", {', '.join(f'{k} {v}' for k, v in c.extra.items())}" if c.extra else "")
+         + (f", {', '.join(f'{k} {v}' for k, v in c.extra)}" if c.extra else "")
          + ("; **verdict config**" if c.candidate else "") + ".", ""]
     if res.error:
         L += [f"**Error:** {_cell(res.error)}", ""]
@@ -382,7 +393,7 @@ def render_summary(results: dict[str, ConfigResult], v: Verdict, meta: dict) -> 
     """bench/results/engine-compare-summary.md."""
     L = ["<!-- generated by engine_compare.py; do not hand-edit -->", "",
          "# Engine comparison on the 3090: could Ollama replace Strata?", "",
-         f"- date: {_v(meta.get('date'))}"]
+         f"- date: {_cell(meta.get('date'))}"]
     L += [f"- {k}: {_cell(val)}" for k, val in meta.items() if k != "date"]
     L += [f"- {n}: {_v(r.version)}" for n, r in results.items()]
     L += [f"- workloads: {' '.join(WORKLOADS)}, median of {RUNS}; scenarios: "
