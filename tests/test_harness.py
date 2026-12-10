@@ -174,3 +174,32 @@ def test_run_workload_without_problem_has_no_error():
     c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(10))])
     m = harness.run_workload(c, "m", WORKLOADS["code"], None, runs=1)
     assert m["ok"] is True and "error" not in m
+
+
+# --- Task 2: thinking output under either field name -----------------------------------
+
+def _delta(fields):
+    return _chunk(fields).choices[0].delta
+
+
+def test_reasoning_text_reads_both_names():
+    assert harness.reasoning_text(_delta({"reasoning_content": "a"})) == "a"
+    assert harness.reasoning_text(_delta({"reasoning": "b"})) == "b"
+    assert harness.reasoning_text(_delta({"content": "c"})) == ""
+    assert harness.reasoning_text(_delta({"reasoning": None})) == ""
+
+
+def test_reasoning_field_counts_toward_ttft(monkeypatch):
+    ticks = iter([0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+    monkeypatch.setattr(harness.time, "perf_counter", lambda: next(ticks))
+    c = FakeClient([_chunk({"reasoning": "think"}), _chunk({"content": "x"}),
+                    _chunk(usage=_usage(10, 2))])
+    r = harness.run_once(c, "m", WORKLOADS["code"], None)
+    assert r["ttft_s"] == 1.0  # the first chunk, which is thinking output
+
+
+def test_reasoning_only_stream_times_but_fails_check():
+    c = FakeClient([_chunk({"reasoning": "hm"}), _chunk({"reasoning": "hm"}),
+                    _chunk(usage=_usage(10, 2))])
+    r = harness.run_once(c, "m", WORKLOADS["code"], None)
+    assert r["ttft_s"] is not None and r["ok"] is False

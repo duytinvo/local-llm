@@ -52,6 +52,12 @@ def prompt_problem(wl: Workload, prompt_tokens: int | None) -> str | None:
     return None
 
 
+def reasoning_text(delta) -> str:
+    """Thinking output in a stream delta: llama.cpp/Strata say reasoning_content, Ollama reasoning."""
+    extra = delta.model_extra or {}
+    return extra.get("reasoning_content") or extra.get("reasoning") or ""
+
+
 def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
     kwargs = dict(
         model=model,
@@ -83,7 +89,7 @@ def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
         if not ch.choices:
             continue
         d = ch.choices[0].delta
-        reasoning = (d.model_extra or {}).get("reasoning_content") or ""
+        reasoning = reasoning_text(d)
         if d.content or reasoning or d.tool_calls:
             times.append(now)
         if d.content:
