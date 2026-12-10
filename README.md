@@ -31,7 +31,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 | 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
 | 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | switched 2026-12-10: the `llm` service runs Strata v0.2.29, preset `max` (192K); see "Strata on the 3090" and `docs/superpowers/specs/2026-12-10-strata-service-design.md` |
 
-Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
+Architecture diagrams: [`docs/architecture.md`](docs/architecture.md). Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
 Research notes: `docs/research/`. Benchmarks: `docs/benchmarks.md`.
 
 ## Use it
