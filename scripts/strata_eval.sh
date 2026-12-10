@@ -55,11 +55,17 @@ restore() {
   # Strata left behind (strata_eval.py killed or hung): TERM the serve script, then kill its group.
   local spid
   spid="$(cat "$PIDFILE" 2>/dev/null)"
-  if [[ "$spid" =~ ^[0-9]+$ ]] && kill -0 "$spid" 2>/dev/null; then
-    say "stopping the Strata server left behind (pid $spid)"
-    kill -TERM "$spid" 2>/dev/null
-    wait_gone "$spid" 60 || true
-    kill -KILL -- "-$spid" 2>/dev/null
+  if [[ "$spid" =~ ^[0-9]+$ ]]; then
+    if kill -0 "$spid" 2>/dev/null; then
+      say "stopping the Strata server left behind (pid $spid)"
+      kill -TERM "$spid" 2>/dev/null
+      wait_gone "$spid" 60 || true
+    fi
+    # The serve script may be gone while its group (the engine, the vision reader) lives on.
+    if kill -0 -- "-$spid" 2>/dev/null; then
+      say "killing what is left of the Strata process group $spid"
+      kill -KILL -- "-$spid" 2>/dev/null
+    fi
   fi
   rm -f "$PIDFILE"
   say "restoring: systemctl --user start llm"

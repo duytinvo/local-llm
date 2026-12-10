@@ -52,19 +52,21 @@ RUNS = {
     "S3": ("UD-IQ3_XXS", 32768, "fast", _SHORT),
     "S4": ("UD-IQ3_XXS", 131072, "long", _LONG),
 }
+FULL_CTX = 131072
 CTX_STEP_DOWN = [98304, 65536]  # when 128K does not start
 SWEEP = [(spec, p) for spec in (2, 3, 4) for p in (0.25, 0.35)]  # S1 only
 DEFAULT_SPEC = (4, 0.35)  # Strata issue #7832; used when there is no sweep result
 
 SWAP_LIMIT_MIB = 2048
 SWAP_ERROR = f"swap growth > {SWAP_LIMIT_MIB} MiB"
-SWAP_NOISE_MIB = 128  # criterion 4: growth at or below this counts as "no swap growth"
+PROC_SWAP_LIMIT_MIB = 64  # criterion 4: the server tree's own swap (VmSwap) may not exceed this
 GPU_IDLE_MIB = 4096   # desktop ~1.2 GB; any loaded model is ~19 GB+
 READY_TIMEOUT_S = 960  # serve_strata.sh itself gives up after 900 s
 STOP_TERM_WAIT_S = 60
 PORT_CLOSE_TIMEOUT_S = 60
 GPU_IDLE_TIMEOUT_S = 60
 
+BASELINE_REQUIRED = ["fast/code", "fast/prose", "long/long100k"]
 DECODE_GAIN = 1.10  # criterion 1
 LONG_TOLERANCE = 0.10  # criterion 3
 _EPS = 1e-9
@@ -106,16 +108,25 @@ def _proc_ppids() -> dict[int, int]:
     return ppids
 
 
-def tree_rss_mib(root: int) -> int:
+def _tree_status_mib(root: int, field: str) -> int:
+    """Sum of a /proc/<pid>/status kB field (VmRSS, VmSwap) over root's process tree, in MiB."""
     total_kb = 0
     for pid in tree_pids(root, _proc_ppids()):
         try:
             for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-                if line.startswith("VmRSS:"):
+                if line.startswith(field + ":"):
                     total_kb += int(line.split()[1])
         except (OSError, ValueError):
             pass
     return total_kb // 1024
+
+
+def tree_rss_mib(root: int) -> int:
+    return _tree_status_mib(root, "VmRSS")
+
+
+def tree_swap_mib(root: int) -> int:
+    return _tree_status_mib(root, "VmSwap")
 
 
 def swap_used_mib() -> int:
@@ -143,7 +154,8 @@ def vram_used_mib() -> int | None:
 
 
 class MemMonitor:
-    """Samples the server's process-tree RSS, GPU used memory and swap growth every `interval` s.
+    """Samples the server's process-tree RSS and swap (VmSwap), GPU used memory and system-wide
+    swap growth every `interval` s.
 
     If swap grows by more than `limit_mib` it calls `on_exceed` once (default: SIGKILL the
     server's process group) and sets `.exceeded`.
@@ -153,12 +165,15 @@ class MemMonitor:
                  on_exceed: Callable[[], None] | None = None,
                  read_swap: Callable[[], int] = swap_used_mib,
                  read_vram: Callable[[], int | None] = vram_used_mib,
-                 read_rss: Callable[[int], int] = tree_rss_mib):
+                 read_rss: Callable[[int], int] = tree_rss_mib,
+                 read_proc_swap: Callable[[int], int] = tree_swap_mib):
         self.root_pid = root_pid
         self.interval = interval
         self.limit_mib = limit_mib
         self.on_exceed = on_exceed or self._kill_group
         self._read_swap, self._read_vram, self._read_rss = read_swap, read_vram, read_rss
+        self._read_proc_swap = read_proc_swap
+        self._proc_swap: list[int] = []
         self.exceeded = False
         self._rss: list[int] = []
         self._vram: list[int] = []
@@ -174,6 +189,7 @@ class MemMonitor:
 
     def sample(self) -> None:
         self._rss.append(self._read_rss(self.root_pid))
+        self._proc_swap.append(self._read_proc_swap(self.root_pid))
         vram = self._read_vram()
         if vram is not None:
             self._vram.append(vram)
@@ -201,7 +217,8 @@ class MemMonitor:
     def peak(self) -> dict:
         return {"rss_mib": max(self._rss, default=None),
                 "vram_mib": max(self._vram, default=None),
-                "swap_growth_mib": max(self._growth, default=None)}
+                "swap_growth_mib": max(self._growth, default=None),
+                "proc_swap_mib": max(self._proc_swap, default=None)}
 
 
 # --- servers ----------------------------------------------------------------------------------
@@ -250,7 +267,11 @@ class Server:
 
     @property
     def pid(self) -> int:
+        assert self.proc is not None, "server not started"
         return self.proc.pid
+
+    def exit_code(self) -> int | None:
+        return None if self.proc is None else self.proc.poll()
 
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -293,9 +314,10 @@ def pick_winner(rows: list[dict]) -> dict | None:
         if not (wl.get("tool") or {}).get("ok"):
             continue
         decodes = [(wl.get(w) or {}).get("decode_tps") for w in ("code", "prose")]
-        if None in decodes:
+        values = [d for d in decodes if d is not None]
+        if len(values) < len(decodes):
             continue
-        score = statistics.mean(decodes)
+        score = statistics.mean(values)
         if best_score is None or score > best_score:
             best, best_score = json.loads(cfg), score
     return best
@@ -321,7 +343,7 @@ def llama_baseline(rows: list[dict], presets: dict[str, str], machine: str) -> d
     return out
 
 
-def _ratio(s: dict, l: dict, key: str) -> float | None:
+def _ratio(s: dict | None, l: dict | None, key: str) -> float | None:
     sv, lv = (s or {}).get(key), (l or {}).get(key)
     if sv is None or not lv:
         return None
@@ -365,13 +387,15 @@ def evaluate_criteria(llama: dict[str, dict], strata: dict[str, dict], features:
         ok3 &= (rd is not None and rd >= 1 - LONG_TOLERANCE - _EPS
                 and rt is not None and rt <= 1 + LONG_TOLERANCE + _EPS)
         parts.append(f"{w} decode {_fmt_ratio(rd)}, TTFT {_fmt_ratio(rt)}")
-    ctx = (strata.get("long/long32k") or {}).get("config", {}).get("ctx")
-    if ctx and ctx < 131072:
-        parts.append(f"ran at ctx {ctx}: 128K did not fit")
+    ctxs = [r.get("config", {}).get("ctx") for k, r in strata.items() if k.startswith("long/")]
+    ctx = max((c for c in ctxs if c), default=None)
+    if ctx and ctx < FULL_CTX:
+        ok3 = False
+        parts.insert(0, f"128K did not fit; largest ctx {ctx}")
     out.append((f"Long context within {LONG_TOLERANCE:.0%} of llama.cpp long (decode, TTFT)",
                 ok3, "; ".join(parts) + ("" if ok3 else " (trade-off to state in the report)")))
 
-    out.append(("Runs in 62 GB without swap growth", bool(features.get("no_swap")),
+    out.append(("Runs in 62 GB without swapping", bool(features.get("no_swap")),
                 notes.get("no_swap", "")))
     out.append(("Vision works (CPU)", bool(features.get("vision")), notes.get("vision", "")))
     return out
@@ -448,7 +472,7 @@ class Eval:
                 if not wait_ready(STRATA_URL, READY_TIMEOUT_S,
                                   alive=lambda: srv.alive() and not mon.exceeded):
                     res["error"] = (SWAP_ERROR if mon.exceeded else
-                                    f"did not start at ctx {ctx} (exit {srv.proc.poll()})")
+                                    f"did not start at ctx {ctx} (exit {srv.exit_code()})")
                     return res
                 res["started"] = True
                 log(f"ready: {quant} ctx={ctx} spec={spec} spec_min_p={spec_min_p}")
@@ -473,7 +497,7 @@ class Eval:
                 if mon.exceeded:
                     res["error"] = SWAP_ERROR
                 elif not srv.alive():
-                    res["error"] = f"server exited during the run (exit {srv.proc.poll()})"
+                    res["error"] = f"server exited during the run (exit {srv.exit_code()})"
         finally:
             srv.stop()
             tmp_results.unlink(missing_ok=True)
@@ -491,6 +515,18 @@ class Eval:
                 log(f"run failed: {res['error']}")
         return res
 
+    def safe_session(self, quant: str, ctx: int, spec: int, spec_min_p: float, *args,
+                     **kwargs) -> dict:
+        """session(), but an exception outside its per-step handling (server start, ready wait,
+        thinking detection) becomes this session's error instead of ending the phase."""
+        try:
+            return self.session(quant, ctx, spec, spec_min_p, *args, **kwargs)
+        except Exception as e:
+            log(f"session failed: {type(e).__name__}: {e}")
+            return {"config": strata_config(quant, ctx, spec, spec_min_p), "started": False,
+                    "error": f"{type(e).__name__}: {e}", "notes": [], "records": [],
+                    "smoke": {}, "peaks": {}}
+
     def _detect_thinking(self) -> None:
         rc = subprocess.run([sys.executable, str(ROOT / "scripts" / "detect_thinking.py"),
                              "--base-url", STRATA_URL, "--out", str(STRATA_CLIENT_ENV)],
@@ -503,7 +539,8 @@ class Eval:
 
     def _smoke(self, res: dict, long: bool) -> None:
         argv = [sys.executable, str(ROOT / "scripts" / "smoke_test.py"),
-                "--base-url", f"{STRATA_URL}/v1"] + (["--long"] if long else [])
+                "--base-url", f"{STRATA_URL}/v1",
+                "--extra-body", json.dumps(self.extra_body)] + (["--long"] if long else [])
         out = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True,
                              timeout=3600).stdout
         print(out, flush=True)
@@ -516,12 +553,12 @@ class Eval:
 
     def run(self, name: str, spec: int, spec_min_p: float) -> dict:
         quant, ctx, preset, workloads = RUNS[name]
-        ctxs = [ctx] + (CTX_STEP_DOWN if ctx == 131072 else [])
+        ctxs = [ctx] + (CTX_STEP_DOWN if ctx == FULL_CTX else [])
         attempts = []
         for c in ctxs:
             log(f"=== {name}: {quant} ctx={c} ({preset})")
-            res = self.session(quant, c, spec, spec_min_p, preset, workloads, smoke=True,
-                               smoke_long=preset == "long", quality=preset == "fast")
+            res = self.safe_session(quant, c, spec, spec_min_p, preset, workloads, smoke=True,
+                                    smoke_long=preset == "long", quality=preset == "fast")
             attempts.append(res)
             if res["started"]:
                 break
@@ -546,25 +583,30 @@ class Eval:
         names = self.args.only
         presets = parse_env(PRESETS_ENV.read_text())
         if self.args.rebaseline:
-            self.rebaseline_long(presets)
+            try:
+                self.rebaseline_long(presets)
+            except Exception as e:
+                log(f"WARNING: llama.cpp long rebaseline failed: {type(e).__name__}: {e}")
 
         sweep = []
         if "S1" in names and not self.args.skip_sweep:
             quant, ctx, preset, workloads = RUNS["S1"]
             for spec, p in SWEEP:
                 log(f"=== sweep: spec={spec} spec_min_p={p}")
-                sweep.append(self.session(quant, ctx, spec, p, preset, workloads, smoke=False))
+                sweep.append(self.safe_session(quant, ctx, spec, p, preset, workloads,
+                                               smoke=False))
             winner = pick_winner([r for s in sweep for r in s["records"]])
             winner_src = "this sweep"
         else:
             history = [r for r in load_records() if r.get("engine") == "strata"
                        and r.get("engine_version") == self.version and r.get("preset") == "fast"
                        and r["config"].get("quant") == "UD-IQ4_XS"
-                       and r["config"].get("ctx") == 32768]
+                       and r["config"].get("ctx") == 32768
+                       and r["config"].get("thinking") != "on"]
             winner = pick_winner(history)
-            winner_src = "earlier sweep rows in results.jsonl"
+            winner_src = "best of earlier S1 rows (UD-IQ4_XS, 32K, thinking off) in results.jsonl"
         if winner is None:
-            spec, p, winner_src = *DEFAULT_SPEC, "default (#7832): no sweep config passed"
+            spec, p, winner_src = *DEFAULT_SPEC, "default from #7832: no sweep or earlier S1 config passed"
         else:
             spec, p = winner["spec"], winner["spec_min_p"]
         log(f"MTP settings: spec={spec} spec_min_p={p} ({winner_src})")
@@ -582,7 +624,7 @@ class Eval:
         SUMMARY.write_text(md)
         write_report()
         print(md, flush=True)
-        log(f"wrote {SUMMARY.relative_to(ROOT)}")
+        log(f"wrote {SUMMARY}")
         return 0 if all(r["final"]["error"] is None for r in runs.values()) else 1
 
     def _compare_quality(self) -> dict[str, float]:
@@ -607,7 +649,7 @@ def _v(x) -> str:
 
 def quant_view(runs: dict[str, dict], quant: str) -> tuple[dict, dict, dict]:
     """(strata rows keyed "<preset>/<workload>", features, notes) for one quant's runs."""
-    strata, smoke, growth, aborted = {}, {}, [], False
+    strata, smoke, proc_swap, aborted = {}, {}, [], False
     for r in runs.values():
         if r["quant"] != quant:
             continue
@@ -618,15 +660,16 @@ def quant_view(runs: dict[str, dict], quant: str) -> tuple[dict, dict, dict]:
             smoke[name] = smoke.get(name, True) and ok
         for a in r["attempts"]:
             aborted |= a["error"] == SWAP_ERROR
-            if a["peaks"].get("swap_growth_mib") is not None:
-                growth.append(a["peaks"]["swap_growth_mib"])
-    max_growth = max(growth, default=None)
+            if a["peaks"].get("proc_swap_mib") is not None:
+                proc_swap.append(a["peaks"]["proc_swap_mib"])
+    max_swap = max(proc_swap, default=None)
     features = {"tools": smoke.get("tools", False), "stream": smoke.get("stream", False),
                 "vision": smoke.get("vision", False),
-                "no_swap": (not aborted and max_growth is not None
-                            and max_growth <= SWAP_NOISE_MIB)}
-    notes = {"no_swap": (f"max swap growth {_v(max_growth)} MiB (≤ {SWAP_NOISE_MIB} MiB counts "
-                         f"as none{'; a run was aborted for swap' if aborted else ''})"),
+                "no_swap": (not aborted and max_swap is not None
+                            and max_swap <= PROC_SWAP_LIMIT_MIB)}
+    notes = {"no_swap": (f"peak Strata process-tree swap (VmSwap) {_v(max_swap)} MiB "
+                         f"(limit {PROC_SWAP_LIMIT_MIB} MiB)"
+                         f"{'; a run was aborted for system swap growth' if aborted else ''}"),
              "vision": "smoke vision " + ("ok" if features["vision"] else "FAIL or not run")}
     return strata, features, notes
 
@@ -644,6 +687,11 @@ def render_summary(strata_ref: str, version: str, thinking: str | None, version_
               "not like-for-like with llama.cpp's.", ""]
     if version_note:
         L += [f"> **Warning: llama.cpp baseline.** {version_note}", ""]
+    missing = [k for k in BASELINE_REQUIRED if k not in llama]
+    if missing:
+        L += [f"> **Warning: llama.cpp baseline rows missing** for {', '.join(missing)} (no "
+              "results.jsonl rows matching config/presets.env); the criteria that need them "
+              "fail.", ""]
 
     L += ["## MTP sweep (S1: UD-IQ4_XS, 32K)", ""]
     if sweep:
@@ -662,8 +710,8 @@ def render_summary(strata_ref: str, version: str, thinking: str | None, version_
 
     L += ["## Runs", "",
           "| run | quant | preset | ctx requested | ctx used | smoke | peak RSS MiB | "
-          "peak VRAM MiB | swap growth MiB | error / notes |",
-          "|---|---|---|---|---|---|---|---|---|---|"]
+          "peak VRAM MiB | Strata swap MiB | system swap growth MiB | error / notes |",
+          "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in runs.values():
         f = r["final"]
         smoke = " ".join(f"{k}:{'ok' if v else 'FAIL'}" for k, v in f["smoke"].items()) or "—"
@@ -675,7 +723,8 @@ def render_summary(strata_ref: str, version: str, thinking: str | None, version_
         L.append(f"| {r['run']} | {r['quant']} | {r['preset']} | {r['ctx_requested']} | "
                  f"{f['config']['ctx'] if f['started'] else 'did not start'} | {smoke} | "
                  f"{_v(p.get('rss_mib'))} | {_v(p.get('vram_mib'))} | "
-                 f"{_v(p.get('swap_growth_mib'))} | {'; '.join(notes) or '—'} |")
+                 f"{_v(p.get('proc_swap_mib'))} | {_v(p.get('swap_growth_mib'))} | "
+                 f"{'; '.join(notes) or '—'} |")
     L.append("")
 
     for quant, title in (("UD-IQ4_XS", "UD-IQ4_XS (matched quant): recommendation criteria"),
@@ -725,7 +774,7 @@ def baseline_phase(args) -> int:
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description="Strata evaluation (run by scripts/strata_eval.sh)")
     ap.add_argument("--phase", choices=["baseline", "strata"], required=True)
     ap.add_argument("--rebaseline", action="store_true",
                     help="re-measure llama.cpp fast/long before Strata")

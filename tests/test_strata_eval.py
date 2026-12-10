@@ -33,13 +33,15 @@ def test_mem_monitor_kills_on_swap_growth():
     killed = []
     mon = strata_eval.MemMonitor(
         root_pid=os.getpid(), interval=0.01, on_exceed=lambda: killed.append(True),
-        read_swap=lambda: next(swap, 3000), read_vram=lambda: 5000, read_rss=lambda pid: 1234)
+        read_swap=lambda: next(swap, 3000), read_vram=lambda: 5000, read_rss=lambda pid: 1234,
+        read_proc_swap=lambda pid: 12)
     with mon:
         deadline = time.monotonic() + 2
         while not mon.exceeded and time.monotonic() < deadline:
             time.sleep(0.01)
     assert mon.exceeded and killed == [True]
-    assert mon.peak() == {"rss_mib": 1234, "vram_mib": 5000, "swap_growth_mib": 2900}
+    assert mon.peak() == {"rss_mib": 1234, "vram_mib": 5000, "swap_growth_mib": 2900,
+                          "proc_swap_mib": 12}
 
 
 # --- sweep winner ---------------------------------------------------------------------------
@@ -257,10 +259,11 @@ def test_loud_message_when_service_does_not_come_back(stubs):
     assert "NOT healthy" in r.stderr
 
 
-def _session(ctx, started=True, error=None, records=(), smoke=None, swap=0):
+def _session(ctx, started=True, error=None, records=(), smoke=None, swap=0, proc_swap=0):
     return {"config": strata_eval.strata_config("UD-IQ4_XS", ctx, 3, 0.25), "started": started,
             "error": error, "notes": [], "records": list(records), "smoke": smoke or {},
-            "peaks": {"rss_mib": 34000, "vram_mib": 22600, "swap_growth_mib": swap}}
+            "peaks": {"rss_mib": 34000, "vram_mib": 22600, "swap_growth_mib": swap,
+                      "proc_swap_mib": proc_swap}}
 
 
 def test_render_summary_flags_and_criteria():
@@ -282,9 +285,123 @@ def test_render_summary_flags_and_criteria():
         llama=LLAMA, quality={"llama.cpp-UD-IQ4_XS": 90.0, "strata-UD-IQ4_XS": 88.0})
     assert "thinking was NOT disabled" in md and "HEAD moved" in md
     assert "ctx 131072: did not start at ctx 131072" in md
-    assert "ran at ctx 98304: 128K did not fit" in md
+    assert "128K did not fit; largest ctx 98304" in md
+    assert "llama.cpp baseline rows missing" not in md
     assert "UD-IQ3_XXS" not in md.split("## Quality")[0]  # no S3/S4 runs, no IQ3 section
     assert "Quality score: 88.0% (llama.cpp UD-IQ4_XS: 90.0%)" in md
     section = md.split("## UD-IQ4_XS")[1].split("\n## ")[0]
     criteria = [ln for ln in section.splitlines() if ln.startswith("| ") and ln[2].isdigit()]
-    assert [("PASS" in ln) for ln in criteria] == [True, True, True, True, True]
+    # long ratios are within 10%, but S2 ran below 128K: criterion 3 fails
+    assert [("PASS" in ln) for ln in criteria] == [True, True, False, True, True]
+
+
+def test_criterion_3_fails_below_128k_but_shows_ratios():
+    strata = _strata()
+    for k in ("long/long32k", "long/long100k"):
+        strata[k]["config"] = {"ctx": 65536}
+    name, ok, detail = strata_eval.evaluate_criteria(LLAMA, strata, FEATURES)[2]
+    assert ok is False
+    assert detail.startswith("128K did not fit; largest ctx 65536")
+    assert "long100k decode 1.00×, TTFT 1.00×" in detail
+
+
+def _quant_runs(proc_swap, error=None):
+    s = _session(32768, proc_swap=proc_swap, error=error)
+    return {"S1": {"run": "S1", "quant": "UD-IQ4_XS", "preset": "fast", "ctx_requested": 32768,
+                   "attempts": [s], "final": s}}
+
+
+def test_no_swap_uses_strata_process_swap_limit_64():
+    _, feats, notes = strata_eval.quant_view(_quant_runs(64), "UD-IQ4_XS")
+    assert feats["no_swap"] is True and "64 MiB" in notes["no_swap"]
+    _, feats, _ = strata_eval.quant_view(_quant_runs(65), "UD-IQ4_XS")
+    assert feats["no_swap"] is False
+    # a system-swap abort fails it even with no process swap
+    _, feats, _ = strata_eval.quant_view(_quant_runs(0, strata_eval.SWAP_ERROR), "UD-IQ4_XS")
+    assert feats["no_swap"] is False
+
+
+def test_summary_warns_when_baseline_rows_missing():
+    md = strata_eval.render_summary(
+        strata_ref="v", version="x", thinking="off", version_note=None, sweep=[],
+        winner=(4, 0.35, "default"), runs=_quant_runs(0),
+        llama={"fast/code": {"decode_tps": 1}}, quality={})
+    head = md.split("## MTP sweep")[0]
+    assert "baseline rows missing" in head
+    assert "fast/prose" in head and "long/long100k" in head and "fast/code" not in head
+
+
+def test_run_whose_start_raises_still_writes_summary(tmp_path, monkeypatch):
+    import argparse
+    monkeypatch.setattr(strata_eval, "read_key", lambda: "k")
+    monkeypatch.setattr(strata_eval, "SUMMARY", tmp_path / "summary.md")
+    monkeypatch.setattr(strata_eval, "load_records", lambda: [])
+    monkeypatch.setattr(strata_eval, "write_report", lambda: "")
+    monkeypatch.setattr(strata_eval.Eval, "_compare_quality", lambda self: {})
+
+    def boom(self):
+        raise OSError("cannot start serve_strata.sh")
+    monkeypatch.setattr(strata_eval.Server, "start", boom)
+    args = argparse.Namespace(only=["S1", "S3"], skip_sweep=True, rebaseline=False)
+    assert strata_eval.Eval(args).main() == 1
+    md = (tmp_path / "summary.md").read_text()
+    for run in ("S1", "S3"):  # the first failure did not end the phase
+        row = next(ln for ln in md.splitlines() if ln.startswith(f"| {run} |"))
+        assert "did not start" in row and "OSError: cannot start serve_strata.sh" in row
+
+
+def test_skip_sweep_winner_ignores_thinking_on_rows(tmp_path, monkeypatch):
+    import argparse
+    ver = "3f72fa282"
+    def rows(spec, decode, thinking):
+        cfg = {"quant": "UD-IQ4_XS", "ctx": 32768, "spec": spec, "spec_min_p": 0.25}
+        if thinking:
+            cfg["thinking"] = "on"
+        return [{"engine": "strata", "engine_version": ver, "preset": "fast", "config": cfg,
+                 "workload": w, "decode_tps": decode, "ok": True}
+                for w in ("code", "prose", "tool")]
+    history = rows(2, 500.0, thinking=True) + rows(3, 200.0, thinking=False)
+    monkeypatch.setattr(strata_eval, "read_key", lambda: "k")
+    monkeypatch.setattr(strata_eval, "SUMMARY", tmp_path / "summary.md")
+    monkeypatch.setattr(strata_eval, "load_records", lambda: history)
+    monkeypatch.setattr(strata_eval, "write_report", lambda: "")
+    monkeypatch.setattr(strata_eval.Eval, "_compare_quality", lambda self: {})
+    used = []
+    monkeypatch.setattr(strata_eval.Eval, "run",
+                        lambda self, name, spec, p: used.append((spec, p)) or
+                        {"run": name, "quant": "UD-IQ4_XS", "preset": "fast",
+                         "ctx_requested": 32768, "attempts": [s := _session(32768)], "final": s})
+    e = strata_eval.Eval(argparse.Namespace(only=["S1"], skip_sweep=True, rebaseline=False))
+    e.version = ver
+    e.main()
+    assert used == [(3, 0.25)]
+    assert "earlier S1 rows" in (tmp_path / "summary.md").read_text()
+
+
+@linux_only
+def test_restore_kills_group_left_behind_by_dead_serve_script(stubs):
+    tmp_path, bin_dir, log = stubs
+    child = tmp_path / "child.pid"
+    # The "serve script" leads its own group, leaves a member running and exits; strata_eval.py
+    # then dies. The restore must still kill the group's survivor.
+    py, _ = _eval_py(tmp_path,
+                     f"setsid bash -c 'echo $$ > \"$STRATA_EVAL_PIDFILE\"; "
+                     f"sleep 300 & echo $! > \"{child}\"; exit 0'\n"
+                     "sleep 0.5\nexit 1")
+    r = subprocess.run([str(EVAL_SH)], env=_env(bin_dir, py),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0
+    pid = int(child.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            break  # gone
+        if state == "Z":
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, signal.SIGKILL)
+        pytest.fail("the Strata process group survived the restore")
+    assert "killing what is left of the Strata process group" in r.stdout
