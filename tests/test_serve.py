@@ -55,7 +55,7 @@ def test_fast_dry_run_core_args(presets):
     assert val(t, "-fa") == "on"
     assert val(t, "--host") == "127.0.0.1" and val(t, "--port") == "8080"
     assert val(t, "--temp") == "1.0" and val(t, "--top-k") == "20"
-    for flag in ["--no-mmap", "--jinja", "--metrics", "--mmproj", "--api-key-file"]:
+    for flag in ["-lm", "--jinja", "--metrics", "--mmproj", "--api-key-file"]:
         assert flag in t
 
 

@@ -78,5 +78,5 @@ def build_args(p: MacPreset, port: int, key_file: Path) -> list[str]:
     if p.mtp_n > 0:
         a += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(p.mtp_n)]
     if p.engram == "cpu":
-        a += ["-ot", "per_layer_token_embd=CPU", "--no-mmap"]
+        a += ["-ot", "per_layer_token_embd=CPU", "-lm", "none"]
     return a

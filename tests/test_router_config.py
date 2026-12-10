@@ -25,7 +25,8 @@ def test_build_args_mtp_and_engram_cpu(tmp_path):
     assert a[a.index("-c") + 1] == "131072" and a[a.index("--port") + 1] == "8081"
     assert a[a.index("--host") + 1] == "127.0.0.1"
     assert a[a.index("--spec-type") + 1] == "draft-mtp" and a[a.index("--spec-draft-n-max") + 1] == "2"
-    assert a[a.index("-ot") + 1] == "per_layer_token_embd=CPU" and "--no-mmap" in a
+    assert a[a.index("-ot") + 1] == "per_layer_token_embd=CPU" and a[a.index("-lm") + 1] == "none"
+    assert "--no-mmap" not in a
     for flag in ("-ngl", "-fa", "--jinja", "--metrics", "--api-key-file", "--mmproj"):
         assert flag in a
 
@@ -33,7 +34,7 @@ def test_build_args_mtp_and_engram_cpu(tmp_path):
 def test_build_args_fast_gpu_no_mtp(tmp_path):
     f = tmp_path / "p.env"; f.write_text(P.replace("ENGRAM=cpu", "ENGRAM=gpu"))
     a = build_args(load_preset(f, "fast", root=tmp_path), 8081, Path("/k"))
-    assert "--spec-type" not in a and "-ot" not in a and "--no-mmap" not in a
+    assert "--spec-type" not in a and "-ot" not in a and "-lm" not in a and "--no-mmap" not in a
 
 
 @pytest.mark.parametrize("bad", ["LONG_CTX=-1", "ENGRAM=ram", "LONG_KV="])
