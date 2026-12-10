@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -29,8 +30,21 @@ def parse_env(text: str) -> dict[str, str]:
     return dict(re.findall(r"^([A-Z0-9_]+)=(.*)$", text, re.MULTILINE))
 
 
-def thinking_off_body(path: Path = CLIENT_ENV) -> dict:
-    """Extra request-body fields that disable thinking (written by detect_thinking.py)."""
+def client_env_path(config_dir: Path = ROOT / "config", host: str | None = None) -> Path:
+    """Per-machine client env file: config/client.<short hostname>.env."""
+    short = (host or socket.gethostname()).split(".")[0]
+    return Path(config_dir) / f"client.{short}.env"
+
+
+def thinking_off_body(path: Path | None = None) -> dict:
+    """Extra request-body fields that disable thinking (written by detect_thinking.py).
+
+    With no path: this machine's client env if present, else the shared CLIENT_ENV.
+    """
+    if path is None:
+        path = client_env_path()
+        if not path.exists():
+            path = CLIENT_ENV
     path = Path(path)
     if not path.exists():
         return {}

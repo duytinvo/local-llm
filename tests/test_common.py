@@ -71,3 +71,22 @@ def test_thinking_off_body_reads_json(tmp_path):
     p = tmp_path / "client.env"
     p.write_text('THINKING_OFF_JSON={"chat_template_kwargs":{"enable_thinking":false}}\n')
     assert common.thinking_off_body(p) == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_client_env_path_uses_short_hostname(tmp_path):
+    assert common.client_env_path(tmp_path, "MacBook-Pro.local") == tmp_path / "client.MacBook-Pro.env"
+
+
+def test_thinking_off_prefers_host_file(tmp_path, monkeypatch):
+    (tmp_path / "client.env").write_text('THINKING_OFF_JSON={"a":1}\n')
+    (tmp_path / "client.h.env").write_text('THINKING_OFF_JSON={"b":2}\n')
+    monkeypatch.setattr(common, "CLIENT_ENV", tmp_path / "client.env")
+    monkeypatch.setattr(common, "client_env_path", lambda *a, **k: tmp_path / "client.h.env")
+    assert common.thinking_off_body() == {"b": 2}
+
+
+def test_thinking_off_falls_back_to_shared(tmp_path, monkeypatch):
+    (tmp_path / "client.env").write_text('THINKING_OFF_JSON={"a":1}\n')
+    monkeypatch.setattr(common, "CLIENT_ENV", tmp_path / "client.env")
+    monkeypatch.setattr(common, "client_env_path", lambda *a, **k: tmp_path / "missing.env")
+    assert common.thinking_off_body() == {"a": 1}
