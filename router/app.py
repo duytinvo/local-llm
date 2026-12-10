@@ -5,12 +5,14 @@ import asyncio
 import hmac
 import logging
 import time
+from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
 import aiohttp
 from aiohttp import web
 from yarl import URL
 
+from common import read_key
 from router.config import RouterConfig
 from router.health import RemoteHealth
 from router.local_server import LocalServer, LocalServerError
@@ -48,10 +50,32 @@ def _drop(headers, names) -> list[tuple[str, str]]:
             if k.lower() not in names and k.lower() not in extra]
 
 
-def make_app(cfg: RouterConfig, key: str, health: RemoteHealth, local: LocalServer,
+def load_key(path: Path) -> tuple[str | None, str | None]:
+    """(key, None) or (None, problem text) for a missing/unreadable/empty key file."""
+    try:
+        key = read_key(path)
+    except FileNotFoundError:
+        return None, f"API key file not found: {path}"
+    except OSError as e:
+        return None, f"cannot read API key file {path}: {e.strerror or e}"
+    if not key:
+        return None, f"API key file is empty: {path}"
+    return key, None
+
+
+def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: LocalServer,
              session: aiohttp.ClientSession | None = None) -> web.Application:
+    """key None/empty: the router still serves /health and /router/status, /v1 gets 503
+    router_misconfigured, and cfg.key_file is re-read on each request until it works."""
     app = web.Application(client_max_size=CLIENT_MAX_SIZE)
-    expected = f"Bearer {key}".encode()
+    auth: dict[str, str | None] = {"key": key or None, "problem": None}
+
+    def current_key() -> str | None:
+        if auth["key"] is None:
+            auth["key"], auth["problem"] = load_key(cfg.key_file)
+            if auth["key"] is not None:
+                log.info("API key loaded from %s", cfg.key_file)
+        return auth["key"]
     upstream_session: list[aiohttp.ClientSession] = []  # set on startup
 
     async def session_ctx(app: web.Application) -> AsyncIterator[None]:
@@ -70,8 +94,12 @@ def make_app(cfg: RouterConfig, key: str, health: RemoteHealth, local: LocalServ
         backend = "-"
         status: int | str = "?"
         try:
+            key = current_key()
+            if key is None:
+                status = 503
+                return error_response(503, "router_misconfigured", auth["problem"] or "")
             got = request.headers.get("Authorization", "").encode("utf-8", "surrogateescape")
-            if not hmac.compare_digest(got, expected):
+            if not hmac.compare_digest(got, f"Bearer {key}".encode()):
                 status = 401
                 return error_response(401, "invalid_api_key", "Invalid or missing API key")
             backend = pick_backend(await health.fresh_state())
@@ -83,9 +111,9 @@ def make_app(cfg: RouterConfig, key: str, health: RemoteHealth, local: LocalServ
                     return error_response(503, "local_unavailable", str(e),
                                           {"X-Router-Backend": backend})
                 async with local.lease():
-                    resp = await _forward(request, local.base_url, backend)
+                    resp = await _forward(request, local.base_url, backend, key)
             else:
-                resp = await _forward(request, cfg.remote_url, backend)
+                resp = await _forward(request, cfg.remote_url, backend, key)
             status = resp.status
             return resp
         except (asyncio.CancelledError, ConnectionResetError):
@@ -95,8 +123,8 @@ def make_app(cfg: RouterConfig, key: str, health: RemoteHealth, local: LocalServ
             log.info("%s %s backend=%s status=%s %.3fs", request.method, request.path,
                      backend, status, time.monotonic() - started)
 
-    async def _forward(request: web.Request, base_url: str,
-                       backend: str) -> web.StreamResponse:
+    async def _forward(request: web.Request, base_url: str, backend: str,
+                       key: str) -> web.StreamResponse:
         body = await request.read()
         headers = _drop(request.headers, DROP_REQUEST)
         headers.append(("Authorization", f"Bearer {key}"))
@@ -144,7 +172,9 @@ def make_app(cfg: RouterConfig, key: str, health: RemoteHealth, local: LocalServ
         return web.json_response({"status": "ok"})
 
     async def status_handler(request: web.Request) -> web.Response:
+        current_key()
         return web.json_response({
+            "problem": auth["problem"] if auth["key"] is None else None,
             "remote": {"url": cfg.remote_url, "state": health.state,
                        "last_check": health.last_check, "last_ok": health.last_ok},
             "local": {"state": local.state, "preset": cfg.local_preset, "pid": local.pid,

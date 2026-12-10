@@ -10,8 +10,7 @@ from typing import AsyncIterator
 
 from aiohttp import web
 
-from common import read_key
-from router.app import SERVER_KWARGS, make_app
+from router.app import SERVER_KWARGS, load_key, make_app
 from router.config import RouterConfig, load_config
 from router.health import RemoteHealth
 from router.local_server import LocalServer
@@ -39,16 +38,16 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    cfg = load_config()
     try:
-        key = read_key(cfg.key_file)
-    except OSError as e:
-        print(f"router: cannot read API key file {cfg.key_file}: {e.strerror or e}",
-              file=sys.stderr)
+        cfg = load_config()
+    except ValueError as e:  # unusable config: launchd restarts won't fix it
+        print(f"router: invalid configuration: {e}", file=sys.stderr)
         return 2
-    if not key:
-        print(f"router: API key file {cfg.key_file} is empty", file=sys.stderr)
-        return 2
+    # A missing key is not fatal (spec): /router/status shows it, /v1 gets 503, and the
+    # file is re-read per request until it appears.
+    key, problem = load_key(cfg.key_file)
+    if problem:
+        log.warning("%s; /v1 requests get 503 until it exists", problem)
 
     local = LocalServer(
         cmd_factory=lambda: [str(cfg.llama_server), *build_args(

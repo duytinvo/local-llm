@@ -219,7 +219,8 @@ async def test_status_json(router):
     resp = await router.client.get("/router/status")
     assert resp.status == 200
     s = await resp.json()
-    assert set(s) == {"remote", "local", "routing_to"}
+    assert set(s) == {"remote", "local", "routing_to", "problem"}
+    assert s["problem"] is None
     assert set(s["remote"]) == {"url", "state", "last_check", "last_ok"}
     assert set(s["local"]) == {"state", "preset", "pid", "in_flight", "idle_s", "last_error"}
     assert s["remote"]["url"] == router.cfg.remote_url
@@ -300,12 +301,44 @@ def test_check_files_ok(tmp_path):
     assert entry.check_files(p, _files_cfg(tmp_path)) is p
 
 
-def test_main_missing_key_exits_2(tmp_path, monkeypatch, capsys):
-    cfg = _files_cfg(tmp_path, key=False)
-    monkeypatch.setattr(entry, "load_config", lambda: cfg)
+def test_main_bad_config_exits_2(monkeypatch, capsys):
+    def bad():
+        raise ValueError("ROUTER_PORT='x' is not a valid int")
+    monkeypatch.setattr(entry, "load_config", bad)
     monkeypatch.setattr(entry.web, "run_app", lambda *a, **k: pytest.fail("must not run"))
     assert entry.main([]) == 2
-    assert str(cfg.key_file) in capsys.readouterr().err
+    assert "ROUTER_PORT" in capsys.readouterr().err
+
+
+def test_main_missing_key_still_runs(tmp_path, monkeypatch, caplog):
+    cfg = _files_cfg(tmp_path, key=False)
+    monkeypatch.setattr(entry, "load_config", lambda: cfg)
+    ran = {}
+    monkeypatch.setattr(entry.web, "run_app", lambda app, **k: ran.update(app=app, **k))
+    assert entry.main([]) == 0
+    assert "app" in ran
+    assert str(cfg.key_file) in caplog.text
+
+
+async def test_missing_key_503_until_key_created(router, aiohttp_client, tmp_path):
+    key_file = tmp_path / "key"
+    cfg = RouterConfig(**{**router.cfg.__dict__, "key_file": key_file})
+    client = await aiohttp_client(make_app(cfg, None, router.health, router.local))
+    assert (await client.get("/health")).status == 200
+    s = await (await client.get("/router/status")).json()
+    assert "API key file" in s["problem"] and str(key_file) in s["problem"]
+    resp = await client.get("/v1/models", headers=AUTH)
+    assert resp.status == 503
+    err = (await resp.json())["error"]
+    assert err["code"] == "router_misconfigured" and str(key_file) in err["message"]
+    assert router.remote_app["hits"] == [] and router.local_app["hits"] == []
+    assert router.local.ready_calls == 0
+    key_file.write_text(KEY + "\n")  # creating the key fixes it without a restart
+    resp = await client.get("/v1/models", headers=AUTH)
+    assert resp.status == 200 and resp.headers["X-Router-Backend"] == "remote"
+    assert (await client.get("/v1/models")).status == 401
+    s = await (await client.get("/router/status")).json()
+    assert s["problem"] is None
 
 
 async def test_main_runs_app_and_cleans_up(tmp_path, monkeypatch, caplog):
