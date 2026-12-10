@@ -150,7 +150,7 @@ All candidates' results go to `results.jsonl` so the choice is auditable.
   (300 s), CUDA OOM hint.
 - `smoke_test.py`: basic, stream, tool call, vision, `--long` needle test (~100K), now
   sending the thinking-off field from `config/client.env` for the non-long checks.
-- systemd user unit running `serve.sh fast`, `Restart=on-failure`, linger enabled.
+- systemd user unit running `serve.sh fast`, `Restart=always` (llama-server exits 0 on SIGTERM, which `on-failure` would not restart; `systemctl stop` still stops it), linger enabled.
 - Unit tests for all pure logic, runnable without a GPU.
 
 ## Error handling
