@@ -41,3 +41,11 @@ def test_setup_fetches_the_presets_model():
     assert "router.presets download-spec" in text
     assert 'download.sh --quant "$QUANT" --mmproj "$MMPROJ"' in text
     assert "UD-IQ4_XS" not in text  # no quant hard-coded apart from the preset
+
+
+def test_setup_prepares_strata():
+    t = SETUP.read_text()
+    assert "router.strata fetch-mmproj" in t and "router.strata generate" in t
+    assert "router.strata scrub-keys" in t and "--no-api-key" in t and "--vision gpu" in t
+    assert "--api-key " not in t  # never a key on a command line
+    assert "releases/latest/download/install.sh" in t

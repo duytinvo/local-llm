@@ -251,3 +251,50 @@ def test_is_loaded_false_on_truncated_health_body():
         assert strata.is_loaded(f"http://127.0.0.1:{srv.server_address[1]}") is False
     finally:
         srv.shutdown(); srv.server_close()
+
+
+def _mmproj_fixture(tmp_path, monkeypatch, content=b"tiny mmproj"):
+    import hashlib
+    monkeypatch.setattr(strata, "MMPROJ_BF16",
+                        ("mmproj-BF16.gguf", len(content), hashlib.sha256(content).hexdigest()))
+    d = tmp_path / "model"
+    d.mkdir()
+    return d
+
+
+def _no_download(monkeypatch):
+    import huggingface_hub
+
+    def boom(*a, **k):
+        raise AssertionError("download attempted")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", boom)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", boom)
+
+
+def test_fetch_mmproj_skips_good_file(tmp_path, monkeypatch):
+    d = _mmproj_fixture(tmp_path, monkeypatch)
+    (d / "mmproj-BF16.gguf").write_bytes(b"tiny mmproj")
+    _no_download(monkeypatch)
+    assert strata._main(["fetch-mmproj", str(d)]) == 0
+
+
+def test_fetch_mmproj_rejects_bad_file(tmp_path, monkeypatch, capsys):
+    d = _mmproj_fixture(tmp_path, monkeypatch)
+    (d / "mmproj-BF16.gguf").write_bytes(b"wrong bytes")  # same size, wrong hash
+    _no_download(monkeypatch)
+    assert strata._main(["fetch-mmproj", str(d)]) == 1
+    assert "SHA-256" in capsys.readouterr().err
+
+
+def test_fetch_mmproj_downloads_then_verifies(tmp_path, monkeypatch):
+    import huggingface_hub
+    d = _mmproj_fixture(tmp_path, monkeypatch)
+    calls = []
+
+    def fake(repo_id, filename, local_dir):
+        calls.append((repo_id, filename))
+        (Path(local_dir) / filename).write_bytes(b"tiny mmproj")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake)
+    assert strata._main(["fetch-mmproj", str(d)]) == 0
+    assert calls == [("unsloth/Qwen4-35B-A3B-GGUF", "mmproj-BF16.gguf")]
+    assert os.environ["HF_HUB_DISABLE_XET"] == "1"

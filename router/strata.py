@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     from router.config import RouterConfig
 
 DEFAULT_STATE_DIR = Path.home() / ".local/state/strata/launch"
+MMPROJ_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+MMPROJ_BF16 = ("mmproj-BF16.gguf", 902_822_144,
+               "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e")
 
 
 class ProfileError(ValueError):
@@ -175,6 +178,47 @@ def is_loaded(base_url: str) -> bool:
         return False
 
 
+def _mmproj_problem(path: Path) -> str | None:
+    """Why `path` is not the expected mmproj (checks size, then SHA-256 in chunks), or None."""
+    import hashlib
+
+    _, size, sha = MMPROJ_BF16
+    if not path.is_file():
+        return f"{path} is missing"
+    if path.stat().st_size != size:
+        return f"{path} has {path.stat().st_size} bytes, expected {size}"
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    if h.hexdigest() != sha:
+        return f"{path} has the wrong SHA-256 (delete it and retry)"
+    return None
+
+
+def fetch_mmproj(model_dir: Path) -> int:
+    name = MMPROJ_BF16[0]
+    target = Path(model_dir) / name
+    if target.exists():
+        problem = _mmproj_problem(target)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 1
+        print(f"{target} is already present")
+        return 0
+    os.environ["HF_HUB_DISABLE_XET"] = "1"  # Xet stalled on this network
+    from huggingface_hub import hf_hub_download
+
+    Path(model_dir).mkdir(parents=True, exist_ok=True)
+    hf_hub_download(repo_id=MMPROJ_REPO, filename=name, local_dir=str(model_dir))
+    problem = _mmproj_problem(target)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
+    print(f"fetched {target}")
+    return 0
+
+
 def _main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m router.strata")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -185,8 +229,12 @@ def _main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("scrub-keys")
     s.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     sub.add_parser("check")
+    f = sub.add_parser("fetch-mmproj")
+    f.add_argument("model_dir", type=Path)
     args = ap.parse_args(argv)
 
+    if args.cmd == "fetch-mmproj":
+        return fetch_mmproj(args.model_dir)
     from router.config import load_config
     if args.cmd == "check":
         problem = profile_problem(load_config())
