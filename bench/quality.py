@@ -55,8 +55,8 @@ def _norm(s: str | None) -> str:
 
 
 def _limit_resources() -> None:
-    # macOS refuses to lower RLIMIT_AS (ValueError); _score_code's memory watchdog
-    # enforces CODE_MEM_BYTES there instead.
+    # macOS refuses to lower RLIMIT_AS (ValueError); _score_code's sampled memory check
+    # is the only (approximate) cap there.
     try:
         resource.setrlimit(resource.RLIMIT_AS, (CODE_MEM_BYTES, CODE_MEM_BYTES))
     except (ValueError, OSError):
@@ -86,24 +86,27 @@ def _score_code(p: QualityPrompt, content: str) -> bool:
             [sys.executable, "-I", "main.py"], cwd=tmp, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
             env={"PATH": os.environ.get("PATH", "")}, preexec_fn=_limit_resources)
-        # Wait out the run, killing it on timeout or once the group's resident memory
-        # passes CODE_MEM_BYTES (the only memory limit where RLIMIT_AS is unsupported).
+        # Wait out the run; fail it on timeout or once the group's resident memory passes
+        # CODE_MEM_BYTES. Where RLIMIT_AS is unsupported (macOS) this sampled check is the
+        # only memory cap, and it is approximate: about every 0.05 s, so short bursts can
+        # reach roughly 3-4 GiB, and untouched reservations don't count. Linux enforces a
+        # hard virtual-memory cap, so don't mix Mac and Linux quality scores.
         deadline = time.monotonic() + CODE_TIMEOUT_S
+        killed = False
         try:
             while proc.poll() is None:
                 if (time.monotonic() >= deadline
                         or _group_rss_bytes(proc.pid) > CODE_MEM_BYTES):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
-                    return False
+                    killed = True  # the finally kills the group (the child may exit first)
+                    break
                 time.sleep(0.05)
         finally:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # reap stray children
             except OSError:
                 pass
-    r = proc
-    return r.returncode == 0
+        proc.wait()
+    return not killed and proc.returncode == 0
 
 
 def _score_tool(p: QualityPrompt, ans: dict) -> bool:

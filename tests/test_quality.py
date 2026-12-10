@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 import threading
 
 import pytest
@@ -208,3 +209,23 @@ def test_group_rss_bytes_sees_touched_memory():
         proc.kill()
         proc.wait()
     assert quality._group_rss_bytes(proc.pid) == 0  # the group is gone
+
+
+def test_watchdog_kill_after_child_exited_does_not_raise(monkeypatch):
+    # The child can exit between the memory sample and the kill; on macOS killpg on a
+    # zombie-only group raises PermissionError, which must not abort the comparison.
+    import time
+    def slow_and_over(pgid):
+        time.sleep(0.3)  # the child (exits after 0.1 s) is a zombie by now
+        return quality.CODE_MEM_BYTES + 1
+
+    monkeypatch.setattr(quality, "_group_rss_bytes", slow_and_over)
+    p = _p("code", tests="pass")
+    assert quality.score(p, _ans("```python\nimport time\ntime.sleep(0.1)\n```")) is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="RLIMIT_AS is only enforceable on Linux")
+def test_linux_sandbox_applies_address_space_limit():
+    # On Linux the kernel cap must still apply: an untouched 8 GiB allocation fails.
+    p = _p("code", tests="pass")
+    assert quality.score(p, _ans("```python\nx = bytearray(8 * 1024**3)\n```")) is False
