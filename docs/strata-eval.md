@@ -253,7 +253,8 @@ recommendation is UD-IQ4_XS.
 
 ## Files
 
-- Generated: `bench/results/strata-summary.md`, `bench/results/results.jsonl` (rows with engine `strata`),
+- Generated: `bench/results/strata-summary.md` (S1-S4), `bench/results/strata-192k-summary.md`
+  (S5, the service presets), `bench/results/results.jsonl` (rows with engine `strata`),
   `bench/results/quality/`, `docs/benchmarks.md`.
 - Scripts: `scripts/setup_strata.sh`, `scripts/serve_strata.sh`, `scripts/strata_eval.sh`, `scripts/strata_eval.py`,
   `scripts/strata_pack_check.py`, `bench/quality.py`, `config/strata.env`.

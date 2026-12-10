@@ -4,7 +4,8 @@
 #   1. With llm.service still up: llama.cpp quality baseline on 8080 (strata_eval.py --phase baseline).
 #   2. Stops llm.service under a restore trap (EXIT, INT, TERM): whatever happens, Strata is stopped
 #      and llm.service is started again, and we wait for its /health.
-#   3. strata_eval.py --phase strata: sweep, runs S1-S4 on 127.0.0.1:8081, summary.
+#   3. strata_eval.py --phase strata: sweep, runs S1-S4 on 127.0.0.1:8081, summary
+#      (bench/results/strata-summary.md; S5 writes bench/results/strata-192k-summary.md instead).
 # Env: STRATA_EVAL_PY (command for strata_eval.py; tests), STRATA_RESTORE_TIMEOUT (default 300 s),
 #      LLM_ENV_FILE (default config/llm.env; the eval refuses unless ENGINE=llama.cpp, exit 2).
 set -euo pipefail

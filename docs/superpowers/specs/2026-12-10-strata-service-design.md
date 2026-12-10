@@ -75,7 +75,9 @@ The user also sends requests over 128K tokens, so Strata must be measured and fi
   `code prose tool long32k long100k`, smoke `--long`), selectable with `strata_eval.sh --only S5
   --skip-sweep` (winner 3 / 0.35 from the 1c sweep rows). Step-down on failure to start: 163840, then
   stop and report (no further fallback — below that, 128K already exists).
-- The summary gains a row comparing S5 with S2 (Strata 128K) and with llama.cpp `max`.
+- The summary gains a row comparing S5 with S2 (Strata 128K) and with llama.cpp `max`. It is
+  written to its own generated file, `bench/results/strata-192k-summary.md`; an S5 run never
+  rewrites the 1c summary (`bench/results/strata-summary.md`), and the 1c summary never shows S5.
 - Offline window: one Strata load plus five workloads (1c's S2 took a few minutes).
 
 ### 2. Preset decision rule (approved by the user 2026-12-10, applied to the S5 numbers)

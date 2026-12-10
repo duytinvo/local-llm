@@ -139,15 +139,16 @@ it into swap. The Mac router treats a remote `/health` with `"loaded": false` as
 
 Live engine since 2026-12-10: Strata v0.2.29 (pinned in `config/strata.env`), UD-IQ4_XS, one
 preset, `max` = 196608 context, MTP spec 3 / min-p 0.35, generated into
-`config/strata.presets.env`. Measured at 192K (`bench/results/strata-summary.md`, "192K (S5)"):
+`config/strata.presets.env`. Measured at 192K (`bench/results/strata-192k-summary.md`):
 
 | engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
 |---|---|---|---|---|---|---|
 | Strata `max` | 275.5 | 203.9 | 428.7 | 274.8 | 253.1 | 23.7 s |
 | llama.cpp `max` | 123.2 | 91.7 | 197.8 | 127.1 | 120.1 | 64.9 s |
 
-(decode tok/s; 2.11-2.24x.) Peak VRAM 23596 MiB, peak RSS 37070 MiB, Strata swap 0. 192K is
-within +-6% of Strata at 128K, hence a single preset.
+(decode tok/s; 2.11-2.24x.) Peak VRAM 23596 MiB, peak RSS 37070 MiB, Strata swap 0. On code,
+prose and long100k, 192K decode is within ±6% of Strata at 128K (tool was 1.14×), hence a
+single preset.
 
 - **Live checks** (`scripts/strata_live_checks.py`, through the tailnet URL, 2026-12-10):
   multi_turn_tools, parallel_tools, stream_tools, thinking_off, long_sampled, auth_required
