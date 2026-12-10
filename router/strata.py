@@ -5,8 +5,13 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from common import read_key
+from router.local_server import LocalServerError
 
 if TYPE_CHECKING:
     from router.config import RouterConfig
@@ -124,6 +129,51 @@ def profile_problem(cfg: RouterConfig) -> str | None:
                 f"installed is {have} (run scripts/setup_mac.sh)")
     missing = _missing_path(prof)
     return f"Strata profile path does not exist: {missing}" if missing else None
+
+
+def write_run_profile(profile: Path, ctx: int, dest: Path) -> Path:
+    """Copy the profile to dest (0600) with every --max-context value in its lists set to ctx."""
+    try:
+        cfg = json.loads(Path(profile).read_text())
+    except (OSError, ValueError) as e:
+        raise ProfileError(f"cannot read Strata profile {profile}: {e}") from None
+    if not isinstance(cfg, dict):
+        raise ProfileError(f"Strata profile {profile} is not a JSON object")
+    for v in cfg.values():
+        if isinstance(v, list):
+            for i in range(len(v) - 1):
+                if v[i] == "--max-context":
+                    v[i + 1] = str(ctx)
+    _write_private(dest, json.dumps(cfg, indent=2) + "\n")
+    return Path(dest)
+
+
+def build_cmd(strata_bin: Path, run_profile: Path, port: int) -> list[str]:
+    """The Strata command line: no key (that goes in the environment), localhost only."""
+    return [str(strata_bin), "serve", "--profile", str(run_profile),
+            "--host", "127.0.0.1", "--port", str(port)]
+
+
+def strata_env(key_file: Path) -> dict[str, str]:
+    """Strata's environment, read at each start. A missing key is not an engine failure."""
+    try:
+        key = read_key(key_file)
+    except FileNotFoundError:
+        raise LocalServerError(f"API key file not found: {key_file}") from None
+    except OSError as e:
+        raise LocalServerError(f"cannot read API key file {key_file}: {e.strerror or e}") from None
+    if not key:
+        raise LocalServerError(f"API key file is empty: {key_file}")
+    return {"STRATA_API_KEY": key}
+
+
+def is_loaded(base_url: str) -> bool:
+    """True only when /health returns 200 and its JSON says "loaded": true."""
+    try:
+        with urllib.request.urlopen(f"{base_url}/health", timeout=2) as r:
+            return r.status == 200 and json.loads(r.read()).get("loaded") is True
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        return False
 
 
 def _main(argv: list[str] | None = None) -> int:

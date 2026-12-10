@@ -7,6 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from router import strata
+from router.engines import EngineError
+from router.local_server import LocalServerError
 from router.strata import (
     ProfileError, find_launch_config, generate_profile, installed_version,
     profile_problem, scrub_launch_keys,
@@ -170,3 +173,57 @@ def test_cli_generate_and_scrub(launch_cfg, model_dir, tmp_path, fake_install):
                         str(launch_cfg.parent)], cwd=root, capture_output=True, text=True)
     assert r.returncode == 0
     assert SECRET not in launch_cfg.read_text()
+
+
+# ---- runtime helpers -------------------------------------------------------------
+
+
+@pytest.fixture
+def profile_file(tmp_path, launch_cfg):
+    out = tmp_path / "strata.mac.json"
+    cfg = generate_profile(launch_cfg, out, "0.1.77")
+    cfg["extra_args"] = ["--max-context", "65536", "--foo", "1"]
+    out.write_text(json.dumps(cfg))
+    return out
+
+
+def test_write_run_profile_sets_max_context(profile_file, tmp_path):
+    dest = tmp_path / "run" / "strata.run.json"
+    assert strata.write_run_profile(profile_file, 196608, dest) == dest
+    run, src = json.loads(dest.read_text()), json.loads(profile_file.read_text())
+    lists = [k for k, v in run.items() if isinstance(v, list) and "--max-context" in v]
+    assert sorted(lists) == ["args", "extra_args"]
+    for k in lists:
+        assert run[k][run[k].index("--max-context") + 1] == "196608"
+    assert run["extra_args"][2:] == ["--foo", "1"]
+    assert {k: v for k, v in run.items() if k not in lists} == \
+        {k: v for k, v in src.items() if k not in lists}
+    assert dest.stat().st_mode & 0o777 == 0o600
+
+
+def test_build_cmd_has_no_key_and_binds_localhost(tmp_path):
+    cmd = strata.build_cmd(Path("/b/strata"), tmp_path / "run.json", 8081)
+    assert cmd == ["/b/strata", "serve", "--profile", str(tmp_path / "run.json"),
+                   "--host", "127.0.0.1", "--port", "8081"]
+    assert not any(SECRET in c for c in cmd)
+
+
+def test_strata_env_reads_key_and_missing_key_is_not_engine_error(tmp_path):
+    key = tmp_path / "key"
+    key.write_text(f"  {SECRET}\n")
+    assert strata.strata_env(key) == {"STRATA_API_KEY": SECRET}
+    with pytest.raises(LocalServerError, match=f"API key file not found: {tmp_path / 'nope'}") as ei:
+        strata.strata_env(tmp_path / "nope")
+    assert not isinstance(ei.value, EngineError)
+    key.write_text("\n")
+    with pytest.raises(LocalServerError, match="API key file is empty") as ei:
+        strata.strata_env(key)
+    assert not isinstance(ei.value, EngineError)
+
+
+def test_is_loaded_false_when_nothing_listens():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert strata.is_loaded(f"http://127.0.0.1:{port}") is False

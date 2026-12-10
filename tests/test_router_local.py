@@ -10,9 +10,12 @@ from pathlib import Path
 import pytest
 
 import common
+from router import strata
+from router.engines import Engine, EngineError
 from router.local_server import LocalServer, LocalServerError
 
 FAKE = str(Path(__file__).parent / "fake_llama_server.py")
+FAKE_STRATA = str(Path(__file__).parent / "fake_strata_server.py")
 
 
 def free_port() -> int:
@@ -71,6 +74,60 @@ async def make(tmp_path):
     for s in servers:
         await s.close()
         assert fake_pids(s.port) == []
+
+
+def strata_pids(port: int) -> list[int]:
+    """pids of fake_strata_server processes listening on `port`."""
+    out = subprocess.run(["pgrep", "-f", f"fake_strata_server.py serve .* --port {port}$"],
+                         capture_output=True, text=True).stdout
+    return [int(x) for x in out.split()]
+
+
+def _alive(pid: int) -> bool:
+    """Running, not just a zombie waiting for launchd to reap it (it holds no memory)."""
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                          capture_output=True, text=True).stdout.strip()
+    return bool(stat) and not stat.startswith("Z")
+
+
+def _child_pid(pidf: Path) -> int | None:
+    try:
+        return int(pidf.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+@pytest.fixture
+async def make_strata(tmp_path):
+    """LocalServers running the fake Strata (each records its child's pid for teardown)."""
+    made: list[tuple[LocalServer, list[Path]]] = []
+
+    def _make(ready_timeout_s: float = 5, pid_path: Path | None = None, port: int | None = None,
+              **env: str) -> LocalServer:
+        port = port or free_port()
+        run = tmp_path / f"run-{port}.json"
+        run.write_text("{}")
+        child_files = [Path(env.setdefault("FAKE_STRATA_CHILD_PID_FILE",
+                                           str(tmp_path / f"child-{port}.pid")))]
+        cmd = [sys.executable, FAKE_STRATA, "serve", "--profile", str(run),
+               "--host", "127.0.0.1", "--port", str(port)]
+        s = LocalServer(
+            port=port, idle_timeout_s=0.5,
+            log_path=tmp_path / "logs" / "local-server.log",
+            pid_path=pid_path or tmp_path / "local-server.pid", stop_grace_s=1,
+            engine=Engine("strata", cmd=lambda: cmd, env=lambda: env,
+                          ready_timeout_s=ready_timeout_s, is_ready=strata.is_loaded),
+        )
+        made.append((s, child_files))
+        return s
+
+    yield _make
+    for s, child_files in made:
+        await s.close()
+        assert strata_pids(s.port) == []
+        for f in child_files:
+            child = _child_pid(f)
+            assert child is None or not _alive(child), f"fake strata child {child} left running"
 
 
 async def test_start_ready_and_stop(make):
@@ -266,3 +323,107 @@ async def test_unknown_process_on_port(make):
         assert s.state == "stopped"
     finally:
         srv.shutdown(); srv.server_close()
+
+
+# ---- engines ---------------------------------------------------------------------
+
+
+async def test_strata_ready_only_when_loaded(make_strata):
+    s = make_strata(FAKE_STRATA_LOAD_S="1.0")
+    t0 = time.monotonic(); assert await s.ensure_ready() is True
+    assert time.monotonic() - t0 >= 1.0 and await asyncio.to_thread(strata.is_loaded, s.base_url)
+    assert s.pid_path.read_text().splitlines()[2] == str(s.pid)  # pgid: its own group
+
+
+async def test_strata_never_loaded_is_engine_error(make_strata):
+    s = make_strata(FAKE_STRATA_MODE="never", ready_timeout_s=1)
+    with pytest.raises(EngineError, match="not ready after 1s"): await s.ensure_ready()
+    assert s.state == "stopped" and strata_pids(s.port) == []
+
+
+async def test_strata_crash_during_load_is_engine_error_and_child_killed(make_strata, tmp_path):
+    pidf = tmp_path / "child.pid"
+    s = make_strata(FAKE_STRATA_MODE="crash", FAKE_STRATA_CHILD_PID_FILE=str(pidf))
+    with pytest.raises(EngineError, match="exited during load") as ei: await s.ensure_ready()
+    assert "engine failed to load" in str(ei.value)  # log tail kept, class kept
+    assert not _alive(int(pidf.read_text()))
+
+
+async def test_strata_unexpected_exit_kills_its_group(make_strata, tmp_path):
+    pidf = tmp_path / "child.pid"
+    s = make_strata(FAKE_STRATA_MODE="die_after", FAKE_STRATA_DIE_S="0.2",
+                    FAKE_STRATA_CHILD_PID_FILE=str(pidf))
+    await s.ensure_ready(); child = int(pidf.read_text())
+    for _ in range(100):
+        if s.state == "stopped":
+            break
+        await asyncio.sleep(0.05)
+    assert s.state == "stopped" and "exited unexpectedly" in s.last_error
+    for _ in range(100):
+        if not _alive(child):
+            break
+        await asyncio.sleep(0.05)
+    assert not _alive(child)
+
+
+async def test_terminate_waits_for_group_child(make_strata, tmp_path):   # Review Focus 2
+    pidf = tmp_path / "child.pid"
+    s = make_strata(FAKE_STRATA_STUBBORN_CHILD="1", FAKE_STRATA_CHILD_PID_FILE=str(pidf))
+    await s.ensure_ready(); child = int(pidf.read_text())
+    await s.request_stop()
+    assert not _alive(child)
+
+
+async def test_reap_orphan_strata_group(make_strata, tmp_path):          # Review Focus 3
+    pidf = tmp_path / "child.pid"
+    s = make_strata(FAKE_STRATA_STUBBORN_CHILD="1", FAKE_STRATA_CHILD_PID_FILE=str(pidf))
+    await s.ensure_ready(); server, child = s.pid, int(pidf.read_text())
+    # A killed router: the process is forgotten, the pidfile stays. The recorded command
+    # differs from `ps` (~/.local/bin/strata is a launcher); profile path still matches.
+    s._proc = None; s._state = "stopped"
+    pid_s, cmd, pgid = s.pid_path.read_text().splitlines()
+    launcher = "/home/u/.local/bin/strata " + cmd[cmd.index("serve --profile "):]
+    s.pid_path.write_text(f"{pid_s}\n{launcher}\n{pgid}\n")
+    fresh = make_strata(pid_path=s.pid_path, port=s.port)
+    await fresh.reap_orphan()
+    assert not _alive(server) and not _alive(child) and not fresh.pid_path.exists()
+
+
+async def test_reap_orphan_ignores_other_profile(make_strata, tmp_path):
+    s = make_strata(); await s.ensure_ready()
+    pid_s, cmd, pgid = s.pid_path.read_text().splitlines()
+    other = cmd.replace("--profile ", "--profile /elsewhere/")
+    s.pid_path.write_text(f"{pid_s}\n{other}\n{pgid}\n")
+    await s.reap_orphan()
+    assert _alive(s.pid) and strata_pids(s.port) == [s.pid]
+
+
+async def test_engine_cmd_errors_keep_class(make_strata):
+    s = make_strata()
+    def boom():
+        raise EngineError("strata not found: /b/strata")
+    s._engine = Engine("strata", cmd=boom)
+    with pytest.raises(EngineError, match="/b/strata"): await s.ensure_ready()
+    def missing_key():
+        raise LocalServerError("API key file not found: /k")
+    s._engine = Engine("strata", cmd=lambda: ["true"], env=missing_key)
+    with pytest.raises(LocalServerError, match="API key") as ei: await s.ensure_ready()
+    assert type(ei.value) is LocalServerError
+    s._engine = Engine("strata", cmd=lambda: (_ for _ in ()).throw(OSError("nope")))
+    with pytest.raises(LocalServerError) as ei: await s.ensure_ready()
+    assert type(ei.value) is LocalServerError and s.state == "stopped"
+
+
+async def test_engine_env_read_per_start(make_strata):
+    s = make_strata()
+    calls = []
+    eng = s._engine
+    s._engine = Engine(eng.name, eng.cmd, env=lambda: calls.append(1) or eng.env(),
+                       ready_timeout_s=eng.ready_timeout_s, is_ready=eng.is_ready)
+    await s.ensure_ready(); await s.request_stop(); await s.ensure_ready()
+    assert len(calls) == 2
+
+
+async def test_default_engine_is_llama_cpp(make):
+    s = make()
+    assert s._engine.name == "llama.cpp" and s._engine.is_ready is common.is_healthy
