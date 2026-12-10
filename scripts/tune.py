@@ -34,6 +34,10 @@ LLAMA_SERVER = ROOT / "llama.cpp" / "build" / "bin" / "llama-server"
 N_LAYERS = 40          # Qwen4-35B-A3B transformer layers
 VERIFY_FRACTION = 0.85  # filler_text is approximate; stays safely under the context limit
 MTP_DEPTHS = (0, 1, 2)
+# Free VRAM a config must leave after a request. CUDA builds a graph per new request
+# shape (tool calls, long prompts); a config that loaded with 186 MiB free crashed on
+# the tool workload, while 888 MiB ran the full benchmark.
+MIN_FREE_MIB = 768
 
 
 # ---------- pure helpers (unit-tested) ----------
@@ -137,9 +141,15 @@ def request_ok(approx_tokens: int, max_tokens: int = 16) -> bool:
 
 
 def fits(preset: str, cfg: dict) -> bool:
+    """Loads, answers a request, and still leaves MIN_FREE_MIB of VRAM."""
+    free = None
     with Server(preset, cfg) as s:
         ok = s.ready and request_ok(2000)
-    print(f"    fit {cfg_tag(cfg)}: {'yes' if ok else 'no'}", flush=True)
+        if ok:
+            free = gpu_free_mib()
+            ok = free >= MIN_FREE_MIB
+    note = "" if free is None else f" (free VRAM {free} MiB)"
+    print(f"    fit {cfg_tag(cfg)}: {'yes' if ok else 'no'}{note}", flush=True)
     return ok
 
 

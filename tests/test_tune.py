@@ -49,3 +49,34 @@ def test_pick_best():
     a, b, c = {"mtp_n": 0}, {"mtp_n": 2}, {"mtp_n": 1}
     assert tune.pick_best([(a, 100.0), (b, 130.0), (c, None)]) == b
     assert tune.pick_best([(a, None)]) is None
+
+
+class _FakeServer:
+    def __init__(self, preset, cfg, suffix=""):
+        pass
+
+    def __enter__(self):
+        self.ready = True
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize("free, expected", [(tune.MIN_FREE_MIB, True),
+                                            (tune.MIN_FREE_MIB - 1, False)])
+def test_fits_requires_vram_headroom(monkeypatch, free, expected):
+    # A config that loads but leaves almost no VRAM crashed later when CUDA built a
+    # graph for a new request shape (tool call), so "fits" demands headroom.
+    monkeypatch.setattr(tune, "Server", _FakeServer)
+    monkeypatch.setattr(tune, "request_ok", lambda *a, **k: True)
+    monkeypatch.setattr(tune, "gpu_free_mib", lambda: free)
+    cfg = {"n_cpu_moe": 4, "mtp_n": 2, "moe_cache_mib": 0}
+    assert tune.fits("long", cfg) is expected
+
+
+def test_fits_false_when_request_fails(monkeypatch):
+    monkeypatch.setattr(tune, "Server", _FakeServer)
+    monkeypatch.setattr(tune, "request_ok", lambda *a, **k: False)
+    monkeypatch.setattr(tune, "gpu_free_mib", lambda: 10_000)
+    assert tune.fits("long", {"n_cpu_moe": 0, "mtp_n": 0, "moe_cache_mib": 0}) is False

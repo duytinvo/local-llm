@@ -119,7 +119,9 @@ For each preset:
 1. For each MTP depth in {0, 1, 2}: find the smallest `N_CPU_MOE` in [0, 64] at which
    the server loads with the preset's context and serves a ~2K-token request (binary
    search; fit is monotone in `N_CPU_MOE`; llama.cpp allocates the full KV cache at
-   load, so a successful load is the main signal).
+   load, so a successful load is the main signal), **and still leaves ≥ 768 MiB of free
+   VRAM** (`MIN_FREE_MIB`). Loading is not enough: CUDA builds a graph per new request
+   shape, and a `long` config that loaded with 186 MiB free crashed on the tool workload.
 2. For each fitting candidate, run the harness `code` + `prose` workloads.
 3. If `--moe-cache-mib` exists and the candidate has `N_CPU_MOE > 0`, also try it with
    the remaining free VRAM (measured via nvidia-smi minus 1 GiB margin).
