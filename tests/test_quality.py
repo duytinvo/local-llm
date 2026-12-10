@@ -1,0 +1,124 @@
+import asyncio
+import json
+import threading
+
+import pytest
+from aiohttp import web
+from fake_openai_server import make_fake_app
+
+from bench import quality
+from bench.quality_prompts import PROMPTS, QualityPrompt
+
+
+def _p(kind, expect=None, tools=None, tests=None):
+    return QualityPrompt("t", kind, [{"role": "user", "content": "q"}], expect, tools, tests)
+
+
+def _ans(content="", name=None, args=None):
+    return {"id": "t", "content": content, "tool_name": name, "tool_args": args}
+
+
+def test_prompt_set_shape():
+    kinds = [p.kind for p in PROMPTS]
+    assert len({p.id for p in PROMPTS}) == len(PROMPTS)
+    assert kinds.count("exact") >= 14 and kinds.count("tool") >= 8
+    assert kinds.count("code") >= 10 and kinds.count("needle") == 2
+    assert kinds.count("open") >= 10
+    assert all(p.expect for p in PROMPTS if p.kind in ("exact", "tool", "needle"))
+    assert all(p.tests for p in PROMPTS if p.kind == "code")
+    assert all(p.tools for p in PROMPTS if p.kind == "tool")
+
+
+def test_score_exact():
+    p = _p("exact", "1,024")
+    assert quality.score(p, _ans("The answer is 1024.")) is True
+    assert quality.score(p, _ans("It is  1 024")) is False
+    assert quality.score(_p("exact", "Canberra"), _ans("canberra")) is True
+    assert quality.score(p, _ans("")) is False
+    assert quality.score(p, _ans(None)) is False
+
+
+TOOL = [{"type": "function", "function": {"name": "get_weather", "parameters": {
+    "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+
+
+def test_score_tool_args():
+    p = _p("tool", "get_weather", tools=TOOL)
+    assert quality.score(p, _ans(name="get_weather", args='{"city": "Paris"}')) is True
+    assert quality.score(p, _ans(name="get_weather", args="{}")) is False
+    assert quality.score(p, _ans(name="get_weather", args="not json")) is False
+    assert quality.score(p, _ans(name="other", args='{"city": "Paris"}')) is False
+    assert quality.score(p, _ans("sunny")) is False
+
+
+def test_score_code_runs_tests():
+    p = _p("code", tests="assert add(2, 3) == 5")
+    good = "text\n```python\ndef add(a, b):\n    return a + b\n```\nmore"
+    bad = "```python\ndef add(a, b):\n    return a - b\n```"
+    assert quality.score(p, _ans(good)) is True
+    assert quality.score(p, _ans(bad)) is False
+    assert quality.score(p, _ans("no code here")) is False
+
+
+def test_score_code_timeout_is_false(monkeypatch):
+    monkeypatch.setattr(quality, "CODE_TIMEOUT_S", 1)
+    p = _p("code", tests="pass")
+    assert quality.score(p, _ans("```python\nwhile True:\n    pass\n```")) is False
+
+
+def test_open_scores_none():
+    assert quality.score(_p("open"), _ans("anything")) is None
+
+
+def test_compare_writes_side_by_side(tmp_path):
+    open_id = next(p.id for p in PROMPTS if p.kind == "open")
+    exact = next(p for p in PROMPTS if p.kind == "exact")
+    files = {}
+    for label, text in (("base", "ANSWER-ALPHA"), ("lowbit", "ANSWER-BETA")):
+        f = tmp_path / f"{label}.jsonl"
+        rows = [{"id": open_id, "content": text, "tool_name": None, "tool_args": None},
+                {"id": exact.id, "content": exact.expect if label == "base" else "nope",
+                 "tool_name": None, "tool_args": None}]
+        f.write_text("\n".join(json.dumps(r) for r in rows))
+        files[label] = f
+    out = tmp_path / "compare.md"
+    scores = quality.compare(files, out)
+    assert scores["base"] > scores["lowbit"] >= 0
+    md = out.read_text()
+    assert open_id in md and "ANSWER-ALPHA" in md and "ANSWER-BETA" in md
+    assert "base" in md and "lowbit" in md and f"{scores['base']:.1f}" in md
+
+
+def test_run_prompts_against_fake_server(tmp_path):
+    loop = asyncio.new_event_loop()
+    started = threading.Event()
+    box: dict = {}
+
+    async def serve():
+        runner = web.AppRunner(make_fake_app())
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        box["port"] = site._server.sockets[0].getsockname()[1]
+        box["runner"] = runner
+        started.set()
+
+    def thread_main():
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(serve())
+        loop.run_forever()
+
+    t = threading.Thread(target=thread_main, daemon=True)
+    t.start()
+    assert started.wait(10)
+    try:
+        out = tmp_path / "x.jsonl"
+        quality.run_prompts(f"http://127.0.0.1:{box['port']}/v1", "k", {}, out)
+    finally:
+        asyncio.run_coroutine_threadsafe(box["runner"].cleanup(), loop).result(10)
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(10)
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [r["id"] for r in rows] == [p.id for p in PROMPTS]
+    assert rows[0]["content"] == "hello"
+    assert set(rows[0]) == {"id", "content", "tool_name", "tool_args"}
