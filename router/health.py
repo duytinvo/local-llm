@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 from typing import Awaitable, Callable, Literal
 
@@ -11,6 +12,20 @@ import aiohttp
 log = logging.getLogger(__name__)
 
 State = Literal["disabled", "unknown", "up", "down"]
+
+
+def default_clock() -> float:
+    """Monotonic seconds that keep counting while the Mac sleeps.
+
+    time.monotonic() is mach_absolute_time() on macOS and stops during sleep, so a
+    staleness check based on it would never notice a sleep. CLOCK_MONOTONIC on Darwin
+    (mach_continuous_time) includes sleep; elsewhere fall back to wall time.
+    """
+    if sys.platform == "darwin":
+        return time.clock_gettime(time.CLOCK_MONOTONIC)
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.time()
 
 
 def next_state(state: str, ok: bool, fails: int, fails_down: int) -> tuple[str, int]:
@@ -31,7 +46,7 @@ class RemoteHealth:
         timeout_s: float = 3.0,
         on_up: Callable[[], Awaitable[None]] | None = None,
         probe: Callable[[], Awaitable[bool]] | None = None,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = default_clock,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.interval_s = interval_s
@@ -59,17 +74,29 @@ class RemoteHealth:
         except Exception:
             return False
 
+    def _stale(self) -> bool:
+        """True after a long gap since the last check (e.g. the Mac slept)."""
+        return (self._last_check_mono is not None
+                and self._clock() - self._last_check_mono > 3 * self.interval_s)
+
     async def _do_check(self) -> str:
+        # A re-check after a long gap is authoritative: the old state says nothing about
+        # the network now, so a single failure means "down" (not fails_down in a row).
+        stale = self._stale()
         try:
             ok = await self._probe()
         except Exception:
             ok = False
         prev = self.state
-        self.state, self._fails = next_state(prev, ok, self._fails, self.fails_down)
+        fails = max(self._fails, self.fails_down - 1) if stale else self._fails
+        self.state, self._fails = next_state(prev, ok, fails, self.fails_down)
         self._last_check_mono = self._clock()
         self.last_check = time.time()
         if ok:
             self.last_ok = self.last_check
+        if self.state != prev:
+            log.info("remote %s: %s -> %s%s", self.base_url, prev, self.state,
+                     " (stale re-check)" if stale else "")
         if self.state == "up" and prev != "up" and self.on_up is not None:
             task = asyncio.create_task(self._run_on_up())
             self._bg.add(task)
@@ -93,8 +120,7 @@ class RemoteHealth:
     async def fresh_state(self) -> str:
         if self.state == "disabled":
             return self.state
-        if (self._last_check_mono is None
-                or self._clock() - self._last_check_mono > 3 * self.interval_s):
+        if self._last_check_mono is None or self._stale():
             await self.check()
         return self.state
 

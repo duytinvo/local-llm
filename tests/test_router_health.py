@@ -145,3 +145,51 @@ async def test_default_probe_connection_refused_is_failure():
         assert await h.check() == "down"
     finally:
         await h.close()
+
+
+async def test_stale_recheck_failure_is_authoritative():
+    # After a long gap (e.g. sleep) one failed probe must mark the remote down at once,
+    # even though fails_down=2.
+    h, calls, clk = make([True, False])
+    assert await h.fresh_state() == "up"
+    clk[0] += 3 * 5.0 + 1
+    assert await h.fresh_state() == "down"
+    assert len(calls) == 2
+
+
+async def test_stale_recheck_success_is_up():
+    h, calls, clk = make([False, False, True])
+    await h.check(); await h.check()
+    assert h.state == "down"
+    clk[0] += 3 * 5.0 + 1
+    assert await h.fresh_state() == "up"
+
+
+async def test_routine_check_still_needs_fails_down():
+    h, _, _ = make([True, False, False])
+    assert [await h.check() for _ in range(3)] == ["up", "up", "down"]
+
+
+def test_default_clock_counts_sleep():
+    import sys
+    import time
+    from router import health
+    a = health.default_clock()
+    if sys.platform == "darwin":
+        # time.monotonic (mach_absolute_time) stops during sleep; CLOCK_MONOTONIC does not.
+        assert abs(a - time.clock_gettime(time.CLOCK_MONOTONIC)) < 1.0
+    h = RemoteHealth("http://x", 5.0, 2)
+    assert h._clock is health.default_clock
+
+
+async def test_state_transitions_logged(caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="router.health")
+    h, _, clk = make([True, True, False])
+    await h.check(); await h.check()
+    clk[0] += 100
+    await h.fresh_state()
+    msgs = [r.getMessage() for r in caplog.records if r.name == "router.health"]
+    assert any("unknown -> up" in m for m in msgs)
+    assert any("up -> down" in m and "stale" in m for m in msgs)
+    assert sum("->" in m for m in msgs) == 2
