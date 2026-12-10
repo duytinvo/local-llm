@@ -203,3 +203,45 @@ def test_reasoning_only_stream_times_but_fails_check():
                     _chunk(usage=_usage(10, 2))])
     r = harness.run_once(c, "m", WORKLOADS["code"], None)
     assert r["ttft_s"] is not None and r["ok"] is False
+
+
+# --- Task 3: --model --------------------------------------------------------------------
+
+def test_pick_model():
+    assert harness.pick_model(["a", "b"], None) == "a"
+    assert harness.pick_model(["a", "b"], "b") == "b"
+    with pytest.raises(ValueError, match=r"'c' not served; available: a, b"):
+        harness.pick_model(["a", "b"], "c")
+
+
+def test_bench_endpoint_unknown_model_appends_nothing(tmp_path):
+    p = tmp_path / "r.jsonl"
+    with pytest.raises(ValueError):
+        harness.bench_endpoint("http://x/v1", "k", "e", "v", "long", {}, ["code"],
+                               runs=1, results_path=p, model="nope",
+                               client=FakeClient([], model_ids=("a", "b")))
+    assert not p.exists()
+
+
+def test_bench_endpoint_uses_requested_model(tmp_path):
+    c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(10))], model_ids=("a", "b"))
+    harness.bench_endpoint("http://x/v1", "k", "e", "v", "long", {}, ["code"], runs=1,
+                           results_path=tmp_path / "r.jsonl", model="b", client=c)
+    assert c.models_used == {"b"}
+
+
+def test_bench_endpoint_defaults_to_first_model(tmp_path):
+    c = FakeClient([_chunk({"content": "x"}), _chunk(usage=_usage(10))], model_ids=("a", "b"))
+    harness.bench_endpoint("http://x/v1", "k", "e", "v", "long", {}, ["code"], runs=1,
+                           results_path=tmp_path / "r.jsonl", client=c)
+    assert c.models_used == {"a"}
+
+
+def test_run_cli_passes_model(monkeypatch):
+    from bench import run
+    seen = {}
+    monkeypatch.setattr(run, "bench_endpoint", lambda *a, **kw: seen.update(kw) or [])
+    monkeypatch.setattr(run, "write_report", lambda: "")
+    monkeypatch.setattr("common.read_key", lambda path: "k")
+    run.main(["--engine", "e", "--preset", "long", "--model", "qwen4-gguf", "--extra-body", "{}"])
+    assert seen["model"] == "qwen4-gguf"

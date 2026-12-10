@@ -150,13 +150,24 @@ def append_record(rec: dict, path: Path = RESULTS) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
+def pick_model(available: list[str], wanted: str | None) -> str:
+    """wanted if the server lists it; None means the first listed model."""
+    if wanted is None:
+        return available[0]
+    if wanted not in available:
+        raise ValueError(f"model {wanted!r} not served; available: {', '.join(available)}")
+    return wanted
+
+
 def bench_endpoint(base_url: str, api_key: str, engine: str, engine_version: str,
                    preset: str, config: dict, workloads: list[str], runs: int = 3,
-                   extra_body: dict | None = None, results_path: Path = RESULTS) -> list[dict]:
-    from openai import OpenAI
-
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=1800)
-    model = client.models.list().data[0].id
+                   extra_body: dict | None = None, results_path: Path = RESULTS,
+                   model: str | None = None, client=None) -> list[dict]:
+    """client is for tests; by default an OpenAI client for base_url is built."""
+    if client is None:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=api_key, timeout=1800)
+    model = pick_model([m.id for m in client.models.list().data], model)
     records = []
     for name in workloads:
         try:

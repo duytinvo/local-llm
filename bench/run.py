@@ -25,6 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--engine", required=True)
     ap.add_argument("--engine-version", default="unknown")
     ap.add_argument("--preset", required=True)
+    ap.add_argument("--model", default=None,
+                    help="model id to benchmark (default: the first one the server lists)")
     ap.add_argument("--config", default="{}", help="JSON describing the server config")
     ap.add_argument("--workloads", nargs="+", default=["code", "prose", "tool"])
     ap.add_argument("--runs", type=int, default=3)
@@ -36,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     records = bench_endpoint(
         args.base_url, read_key(args.api_key_file), args.engine, args.engine_version,
         args.preset, json.loads(args.config), args.workloads, args.runs, extra,
+        model=args.model,
     )
     print(write_report())
     return 0 if all(r.get("ok") for r in records) else 1
