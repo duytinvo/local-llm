@@ -31,21 +31,9 @@ say() { echo "[llm_engine] $*"; }
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "LLM_READY_TIMEOUT_S must be a positive integer, got '$TIMEOUT'"
 [[ "$POLL" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "LLM_POLL_S must be a number, got '$POLL'"
 
-# kv_get FILE KEY: last KEY=VALUE in FILE, parsed like serve_llm.sh (never sourced).
-kv_get() {
-  local file="$1" key="$2" line k v out=""
-  [[ -f "$file" ]] || return 0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line//$'\r'/}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
-    k="${line%%=*}"; v="${line#*=}"
-    k="${k%"${k##*[![:space:]]}"}"
-    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
-    [[ "$k" == "$key" ]] && out="$v"
-  done < "$file"
-  printf '%s' "$out"
-}
+# kv_get, render_unit (shared with serve_llm.sh, install_service.sh)
+# shellcheck source=lib_llm.sh
+source "$ROOT/scripts/lib_llm.sh"
 
 # Configured engine and preset (strata with no PRESET: the presets file's default).
 current() {
@@ -97,6 +85,10 @@ case "$ENGINE" in
   *) die "unknown engine '$ENGINE' (expected strata|llama.cpp)" ;;
 esac
 [[ "$PRESET" =~ ^[A-Za-z0-9_]+$ ]] || die "bad preset name '$PRESET'"
+# Strata readiness needs python to parse /health; without it the wait would time out silently.
+if [[ "$ENGINE" == strata && ! -x "$PY" ]]; then
+  die "python not found: $PY (needed to read Strata's /health; create .venv, see README)"
+fi
 
 # Validate a candidate llm.env with serve_llm.sh --dry-run; only then move it into place.
 ENV_DIR="$(dirname "$LLM_ENV_FILE")"
@@ -114,9 +106,6 @@ current
 if [[ "$CUR_ENGINE" == "$ENGINE" && "$CUR_PRESET" == "$PRESET" ]]; then
   say "$ENGINE $PRESET already configured; restarting"
 fi
-chmod 0644 "$TMP_ENV"
-mv -f "$TMP_ENV" "$LLM_ENV_FILE"
-say "config: ENGINE=$ENGINE PRESET=$PRESET -> $CMD"
 
 fail() {
   echo "[llm_engine] $*" >&2
@@ -126,16 +115,21 @@ fail() {
   exit 1
 }
 
-# Reinstall the unit when the installed copy differs from the rendered template.
-mkdir -p "$UNIT_DIR"
-TMP_UNIT="$(mktemp "$UNIT_DIR/.llm.service.XXXXXX")"
-sed "s|@ROOT@|$ROOT|g" "$UNIT_TEMPLATE" > "$TMP_UNIT"
+# Reinstall the unit when the installed copy differs from the rendered template (rendered like
+# install_service.sh). Done before llm.env moves, so a failure here leaves the config untouched.
+mkdir -p "$UNIT_DIR" || fail "cannot create $UNIT_DIR; $LLM_ENV_FILE unchanged"
+TMP_UNIT="$(mktemp "$UNIT_DIR/.llm.service.XXXXXX")" || fail "cannot write in $UNIT_DIR; $LLM_ENV_FILE unchanged"
+render_unit "$UNIT_TEMPLATE" "$ROOT" > "$TMP_UNIT" || fail "cannot render $UNIT_TEMPLATE; $LLM_ENV_FILE unchanged"
 if ! cmp -s "$TMP_UNIT" "$UNIT_DIR/llm.service"; then
   chmod 0644 "$TMP_UNIT"
-  mv -f "$TMP_UNIT" "$UNIT_DIR/llm.service"
+  mv -f "$TMP_UNIT" "$UNIT_DIR/llm.service" || fail "cannot install the unit; $LLM_ENV_FILE unchanged"
   say "unit updated: $UNIT_DIR/llm.service"
-  systemctl --user daemon-reload || fail "systemctl --user daemon-reload failed"
+  systemctl --user daemon-reload || fail "systemctl --user daemon-reload failed; $LLM_ENV_FILE unchanged"
 fi
+
+chmod 0644 "$TMP_ENV"
+mv -f "$TMP_ENV" "$LLM_ENV_FILE" || fail "cannot write $LLM_ENV_FILE"
+say "config: ENGINE=$ENGINE PRESET=$PRESET -> $CMD"
 
 systemctl --user restart llm || fail "systemctl --user restart llm failed"
 say "restarted llm; waiting up to ${TIMEOUT}s for $HEALTH_URL"

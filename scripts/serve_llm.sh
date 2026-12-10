@@ -24,21 +24,9 @@ case "${1:-}" in
 esac
 (($# <= 1)) || die "too many arguments"
 
-# kv_get FILE KEY: last KEY=VALUE in FILE (comments/blank lines ignored, CR and
-# surrounding whitespace stripped); empty output if absent.
-kv_get() {
-  local file="$1" key="$2" line k v out=""
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line//$'\r'/}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
-    k="${line%%=*}"; v="${line#*=}"
-    k="${k%"${k##*[![:space:]]}"}"
-    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
-    [[ "$k" == "$key" ]] && out="$v"
-  done < "$file"
-  printf '%s' "$out"
-}
+# kv_get (shared with llm_engine.sh)
+# shellcheck source=lib_llm.sh
+source "$ROOT/scripts/lib_llm.sh"
 
 [[ -f "$LLM_ENV_FILE" ]] || die "llm env file not found: $LLM_ENV_FILE"
 ENGINE="$(kv_get "$LLM_ENV_FILE" ENGINE)"

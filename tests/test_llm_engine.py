@@ -1,5 +1,6 @@
-import os
+import shutil
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -207,9 +208,14 @@ def test_timeout_journal_failure_still_exits_1(env):
 def test_service_failed_stops_waiting(env):
     tmp_path, _ = env
     responses(tmp_path, "000 -")
+    t0 = time.monotonic()
     r = run(env, "strata", "max", STUB_ACTIVE="failed", LLM_READY_TIMEOUT_S="30",
             LLM_POLL_S="0.1")
+    elapsed = time.monotonic() - t0
     assert r.returncode == 1
+    assert "llm service failed" in r.stderr
+    assert "not ready after" not in r.stderr
+    assert elapsed < 10
     assert "failed" in r.stdout + r.stderr
     assert "llm_engine.sh llama.cpp fast" in r.stdout + r.stderr
 
@@ -279,3 +285,44 @@ def test_status_strata_default_preset_resolved(env):
     responses(tmp_path, '200 {"loaded":true}')
     r = run(env)
     assert r.stdout.strip() == "engine=strata preset=max active=active health=200 loaded=true"
+
+
+def test_strata_without_python_exits_2(env):
+    tmp_path, _ = env
+    r = run(env, "strata", "max", LLM_PYTHON=str(tmp_path / "no-python"))
+    assert r.returncode == 2
+    assert "python not found" in r.stderr
+    assert llm_env(tmp_path) == LLM_ENV
+    assert log(tmp_path, "systemctl") == ""
+
+
+def test_unit_install_failure_leaves_config(env):
+    tmp_path, _ = env
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    responses(tmp_path, '200 {"loaded":true}')
+    r = run(env, "strata", "max", UNIT_DIR=str(blocker / "units"))
+    assert r.returncode == 1
+    assert "llm_engine.sh llama.cpp fast" in r.stderr
+    assert llm_env(tmp_path) == LLM_ENV
+    assert "restart" not in log(tmp_path, "systemctl")
+    assert not [p for p in (tmp_path / "config").iterdir() if p.name.startswith(".llm.env")]
+
+
+def test_unit_render_root_with_special_chars(env, tmp_path):
+    # A copy of the repo bits under a ROOT containing sed-special characters.
+    root = tmp_path / "a&b|c\\d"
+    (root / "scripts").mkdir(parents=True)
+    (root / "systemd").mkdir()
+    for name in ("llm_engine.sh", "serve_llm.sh", "lib_llm.sh", "install_service.sh"):
+        shutil.copy2(ROOT / "scripts" / name, root / "scripts" / name)
+    shutil.copy2(ROOT / "systemd" / "llm.service", root / "systemd" / "llm.service")
+    (tmp_path / "units" / "llm.service").unlink()
+    responses(tmp_path, '200 {"loaded":true}')
+    e = dict(env[1])
+    e["LLM_PYTHON"] = sys.executable
+    r = subprocess.run([str(root / "scripts" / "llm_engine.sh"), "strata", "max"], env=e,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    expected = (ROOT / "systemd" / "llm.service").read_text().replace("@ROOT@", str(root))
+    assert (tmp_path / "units" / "llm.service").read_text() == expected
