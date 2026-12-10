@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import resource
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,7 +22,8 @@ from bench.quality_prompts import PROMPTS, QualityPrompt
 QUALITY_DIR = Path(__file__).parent / "results" / "quality"
 CODE_TIMEOUT_S = 10
 MAX_TOKENS = 1024
-_CODE_BLOCK = re.compile(r"```python[^\n]*\n(.*?)```", re.DOTALL)
+CODE_MEM_BYTES = 2 * 1024**3
+_CODE_BLOCK = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 def run_prompts(base_url: str, api_key: str, extra_body: dict, out: Path) -> None:
@@ -49,17 +53,33 @@ def _norm(s: str | None) -> str:
     return re.sub(r"\s+", " ", (s or "").lower().replace(",", "")).strip()
 
 
+def _limit_resources() -> None:
+    resource.setrlimit(resource.RLIMIT_AS, (CODE_MEM_BYTES, CODE_MEM_BYTES))
+    resource.setrlimit(resource.RLIMIT_CPU, (CODE_TIMEOUT_S, CODE_TIMEOUT_S))
+
+
 def _score_code(p: QualityPrompt, content: str) -> bool:
     m = _CODE_BLOCK.search(content)
     if not m:
         return False
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "main.py").write_text(f"{m.group(1)}\n{p.tests}\n")
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "main.py"], cwd=tmp, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            env={"PATH": os.environ.get("PATH", "")}, preexec_fn=_limit_resources)
         try:
-            r = subprocess.run([sys.executable, "-I", "main.py"], cwd=tmp, timeout=CODE_TIMEOUT_S,
-                               capture_output=True)
+            proc.wait(timeout=CODE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
             return False
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # reap stray children
+            except OSError:
+                pass
+    r = proc
     return r.returncode == 0
 
 
@@ -86,7 +106,8 @@ def score(p: QualityPrompt, ans: dict) -> bool | None:
     content = ans.get("content") or ""
     if p.kind == "code":
         return _score_code(p, content)
-    return _norm(p.expect) in _norm(content)
+    pattern = rf"(?<![\w.]){re.escape(_norm(p.expect))}(?!\w)"
+    return re.search(pattern, _norm(content)) is not None
 
 
 def _load(path: Path) -> dict[str, dict]:

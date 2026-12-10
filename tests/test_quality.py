@@ -122,3 +122,43 @@ def test_run_prompts_against_fake_server(tmp_path):
     assert [r["id"] for r in rows] == [p.id for p in PROMPTS]
     assert rows[0]["content"] == "hello"
     assert set(rows[0]) == {"id", "content", "tool_name", "tool_args"}
+
+
+def test_exact_is_boundary_aware():
+    p = _p("exact", "13")
+    assert quality.score(p, _ans("130")) is False
+    assert quality.score(p, _ans("It is 13.")) is True
+    assert quality.score(p, _ans("1.13")) is False
+    assert quality.score(_p("exact", "au"), _ans("because")) is False
+
+
+def test_exact_expect_not_echoed_in_prompt():
+    for p in PROMPTS:
+        if p.kind == "exact":
+            assert quality.score(p, _ans(p.messages[0]["content"])) is False, p.id
+
+
+def test_needle_score_and_time_format():
+    p = next(p for p in PROMPTS if p.kind == "needle" and ":" in p.expect)
+    assert quality.score(p, _ans(f"It begins at {p.expect}.")) is True
+    assert quality.score(p, _ans("It begins at noon")) is False
+    assert not p.expect.startswith("0")
+
+
+def test_code_fence_variants():
+    p = _p("code", tests="assert f() == 1")
+    for fence in ("```py", "```Python", "```"):
+        assert quality.score(p, _ans(f"{fence}\ndef f():\n    return 1\n```")) is True
+
+
+def test_code_input_fails_fast():
+    import time
+    p = _p("code", tests="pass")
+    t = time.time()
+    assert quality.score(p, _ans("```python\ninput()\n```")) is False
+    assert time.time() - t < 5
+
+
+def test_code_huge_allocation_fails():
+    p = _p("code", tests="pass")
+    assert quality.score(p, _ans("```python\nx = bytearray(8 * 1024**3)\n```")) is False

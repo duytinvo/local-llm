@@ -46,7 +46,7 @@ _EXACT = [
     ("primes", "What is the sum of the first six prime numbers?", "41"),
     ("planet", "Which is the largest planet in our solar system?", "jupiter"),
     ("binary", "Convert the binary number 1101 to decimal.", "13"),
-    ("alpha", "Which word comes first alphabetically: pear, apple, mango?", "apple"),
+    ("alpha", "How many letters does the alphabetically first of these words have: pear, banana, mango?", "6"),
     ("percent", "What is 15% of 240?", "36"),
     ("strlen", "How many characters are in the string 'hello world' (including the space)?", "11"),
 ]
@@ -141,8 +141,8 @@ def _plant(doc: str, fraction: float, sentence: str) -> str:
 _NEEDLES = [
     ("needle_code", 0.25, "The vault passphrase is cobalt-heron-4471.",
      "What is the vault passphrase mentioned in the document?", "cobalt-heron-4471"),
-    ("needle_time", 0.75, "The maintenance window begins at 03:47 on Tuesday.",
-     "At what time does the maintenance window begin?", "03:47"),
+    ("needle_time", 0.75, "The maintenance window begins at 14:52 on Tuesday.",
+     "At what time does the maintenance window begin?", "14:52"),
 ]
 
 _OPEN = [
