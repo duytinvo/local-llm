@@ -9,6 +9,13 @@ in place. For setup and usage see the [README](../README.md); for design decisio
 One OpenAI-compatible endpoint, `http://127.0.0.1:8080/v1`, on each machine. Apps never
 know which engine answered.
 
+- **On the Mac,** `:8080` is the router. It forwards to the 3090 when that is up, and
+  otherwise starts a local engine.
+- **On the 3090,** `:8080` is the `llm` service itself. There is no router there: local apps
+  talk to the engine directly, through the same port `tailscale serve` exposes to the tailnet,
+  with the same key.
+- **Other tailnet devices** use `https://<linux-host>.<tailnet>.ts.net/v1`.
+
 ```mermaid
 flowchart LR
     subgraph MAC["MacBook M5 Max (64 GB)"]
@@ -26,7 +33,9 @@ flowchart LR
     end
 
     subgraph LINUX["Linux RTX 3090 (24 GB VRAM, 62 GB RAM)"]
+        APP_LINUX["Apps on the 3090<br/>(OpenAI SDK, curl, editors)"]
         SVC["llm systemd user service<br/>serve_llm.sh<br/>127.0.0.1:8080"]
+        APP_LINUX -->|"/v1/*, Bearer key<br/>(no router)"| SVC
         STRATA_3090["Strata (CUDA, sm_86)<br/>default: ENGINE=strata, max 192K"]
         LLAMA_3090["llama-server (CUDA)<br/>presets fast / long / max"]
         SVC -->|"ENGINE=strata"| STRATA_3090
