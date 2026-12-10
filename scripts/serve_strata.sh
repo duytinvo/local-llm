@@ -2,7 +2,8 @@
 # Serve one Strata quant (upstream Strata's OpenAI-compatible HTTP front) on 127.0.0.1:8081.
 # Usage: serve_strata.sh <UD-IQ4_XS|UD-IQ3_XXS> [--ctx N] [--spec N] [--spec-min-p X] [--service] [--dry-run]
 # Env overrides: STRATA_ENV_FILE, LLM_KEY_FILE, STRATA_PYTHON; STRATA_PORT, STRATA_LOG_DIR,
-# STRATA_WATCHDOG_S, STRATA_WATCHDOG_POLL_S and STRATA_STOP_TIMEOUT_S (tests).
+# STRATA_WATCHDOG_S, STRATA_WATCHDOG_POLL_S, STRATA_STOP_TIMEOUT_S and STRATA_READY_TIMEOUT_S
+# (default 900 s, a wall-clock deadline for the load; tests).
 # Port 8081, not 8080: tailscale serve proxies 8080, so the Mac router sees the 3090 as down
 # instead of silently being served by an engine under test.
 # --service (the llm systemd unit, via serve_llm.sh): port 8080, log logs/strata-service.log, and an
@@ -19,7 +20,6 @@ ENV_FILE="${STRATA_ENV_FILE:-$ROOT/config/strata.env}"
 KEY_FILE="${LLM_KEY_FILE:-$HOME/.config/local-llm/key}"
 PY="${STRATA_PYTHON:-$ROOT/.venv/bin/python}"
 LOG_DIR="${STRATA_LOG_DIR:-$ROOT/logs}"
-READY_TIMEOUT=900  # seconds; a cold start reads ~30 GB of GGUF
 
 die() { echo "[serve_strata] error: $*" >&2; exit 2; }
 usage="usage: serve_strata.sh <UD-IQ4_XS|UD-IQ3_XXS> [--ctx N] [--spec N] [--spec-min-p X] [--service] [--dry-run]"
@@ -60,12 +60,14 @@ if ((SERVICE)); then PORT="${STRATA_PORT:-8080}"; else PORT="${STRATA_PORT:-8081
 WATCHDOG_S="${STRATA_WATCHDOG_S:-30}"
 WATCHDOG_POLL_S="${STRATA_WATCHDOG_POLL_S:-5}"
 STOP_TIMEOUT_S="${STRATA_STOP_TIMEOUT_S:-60}"
+READY_TIMEOUT_S="${STRATA_READY_TIMEOUT_S:-900}"  # a cold start reads ~30 GB of GGUF
 # Seconds, fractions allowed (tests); > 0. The watchdog values only matter with --service.
 check_seconds() {
   [[ "${!1}" =~ ^[0-9]+(\.[0-9]+)?$ && "${!1}" =~ [1-9] ]] \
     || die "STRATA_$1 must be a number of seconds > 0, got '${!1}'"
 }
 check_seconds STOP_TIMEOUT_S
+check_seconds READY_TIMEOUT_S
 if ((SERVICE)); then check_seconds WATCHDOG_S; check_seconds WATCHDOG_POLL_S; fi
 
 [[ -f "$ENV_FILE" ]] || die "Strata config not found: $ENV_FILE"
@@ -266,7 +268,9 @@ sys.exit(0 if ok else 1)' "$body"
 now_us() { echo "${EPOCHREALTIME//[!0-9]/}"; }  # microseconds; the separator follows the locale
 to_us() { "$PY" -c 'import sys; print(int(float(sys.argv[1]) * 1e6))' "$1"; }
 
-for ((i = 0; i < READY_TIMEOUT; i++)); do
+# Wall clock, not a poll count: a slow /health poll (up to 2 s each) must not stretch the deadline.
+ready_deadline_us=$(($(now_us) + $(to_us "$READY_TIMEOUT_S")))
+while true; do
   if ! kill -0 "$PID" 2>/dev/null; then
     reap
     echo "[serve_strata] the Strata server exited during load (rc=$rc); see $LOG_FILE" >&2
@@ -276,13 +280,13 @@ for ((i = 0; i < READY_TIMEOUT; i++)); do
     echo "[serve_strata] ready on http://127.0.0.1:$PORT/v1"
     break
   fi
+  if (($(now_us) >= ready_deadline_us)); then
+    echo "[serve_strata] not ready after ${READY_TIMEOUT_S}s, stopping" >&2 || true
+    stop_front "$(to_us "$STOP_TIMEOUT_S")"
+    exit 1
+  fi
   nap 1
 done
-if ((i >= READY_TIMEOUT)); then
-  echo "[serve_strata] not ready after ${READY_TIMEOUT}s, stopping" >&2 || true
-  stop_front "$(to_us "$STOP_TIMEOUT_S")"
-  exit 1
-fi
 
 if ((!SERVICE)); then
   reap

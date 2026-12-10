@@ -261,7 +261,8 @@ def test_8080_allowed_with_service(env_file):
 
 
 @pytest.mark.parametrize("var,value", [("STRATA_WATCHDOG_S", "0"), ("STRATA_WATCHDOG_S", "x"),
-                                       ("STRATA_WATCHDOG_POLL_S", "-1"), ("STRATA_STOP_TIMEOUT_S", "0.0")])
+                                       ("STRATA_WATCHDOG_POLL_S", "-1"), ("STRATA_STOP_TIMEOUT_S", "0.0"),
+                                       ("STRATA_READY_TIMEOUT_S", "0"), ("STRATA_READY_TIMEOUT_S", "x")])
 def test_bad_watchdog_values_exit_2(env_file, var, value):
     r = run(["UD-IQ4_XS", "--service", "--dry-run"], env_file, **{var: value})
     assert r.returncode == 2
@@ -279,7 +280,7 @@ WATCHDOG_S = 1.0
 class Service:
     """serve_strata.sh --service against the fake front on a free port, in its own session."""
 
-    def __init__(self, env_file, tmp_path, loaded="true"):
+    def __init__(self, env_file, tmp_path, loaded="true", **extra_env):
         (tmp_path / "server.py").write_text(FAKE_FRONT)
         self.tmp = tmp_path
         self.port = free_port()
@@ -298,7 +299,7 @@ class Service:
                  "STRATA_WATCHDOG_S": str(WATCHDOG_S), "STRATA_WATCHDOG_POLL_S": "0.1",
                  "STRATA_STOP_TIMEOUT_S": "1",
                  "FAKE_LOADED_FILE": str(self.loaded), "FAKE_TERM_LOG": str(self.term_log),
-                 "FAKE_PID_FILE": str(self.pid_file)},
+                 "FAKE_PID_FILE": str(self.pid_file), **extra_env},
         )
 
     def set(self, state):
@@ -451,3 +452,13 @@ def test_service_busy_port_exits_1(env_file, tmp_path):
                 STRATA_LOG_DIR=str(tmp_path / "logs"))
     assert r.returncode == 1, r.stderr
     assert "in use" in r.stderr
+
+
+def test_ready_timeout_is_a_deadline_and_stops_the_front(service):
+    s = service(loaded="false", STRATA_READY_TIMEOUT_S="1.5")
+    t0 = time.monotonic()
+    assert s.p.wait(timeout=15) == 1, s.text()
+    assert time.monotonic() - t0 < 10
+    assert "not ready after 1.5s, stopping" in s.text() and "ready on" not in s.text()
+    assert s.terms() == ["TERM"]  # stopped through stop_front's single TERM
+    assert not health_ok(s.port)
