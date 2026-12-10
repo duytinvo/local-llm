@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 A private OpenAI-compatible endpoint for Qwen4-35B-A3B via llama.cpp: a Linux RTX 3090
 server (sub-project 1a) and a Mac router with an on-demand local fallback (1b). See
 README.md for setup and usage.
@@ -17,7 +19,31 @@ only if the bench harness shows it is faster and tool calling works.
 scripts/check_flags.sh                    # verify llama-server supports every flag we pass
 scripts/serve.sh fast --dry-run           # print the llama-server command for a preset (Linux)
 .venv/bin/python -m router                # run the Mac router in the foreground
+curl -s 127.0.0.1:8080/router/status      # remote health, local engine state, fallback reason
+.venv/bin/python -m bench.run --engine llama.cpp --engine-version <sha> --preset fast \
+  --workloads code prose tool long32k long100k   # appends results.jsonl, rewrites docs/benchmarks.md
 ```
+
+- Because of `pythonpath = scripts .`, router and bench code import shared helpers as `from common import ...`, not `scripts.common`.
+- `tests/test_serve.py` only runs on Linux. `tests/test_setup_mac.py` only runs where `/bin/bash` is 3.2. Each skips itself elsewhere.
+
+## How the router works (Mac, `router/`)
+
+- `__main__.py` wires the parts together:
+  - `load_config()` reads `router.env`, then `router.local.env`, then the environment.
+  - `make_engines()` returns the Strata engine and the llama.cpp fallback.
+  - These feed `LocalServer`, `RemoteHealth` and `make_app`.
+- Each `/v1` request in `app.proxy`:
+  1. Checks the key with `hmac.compare_digest`. The key file is re-read until it exists; until then `/v1` returns 503.
+  2. `pick_backend(health.fresh_state())`: if the remote is `up` it goes there, otherwise local.
+  3. For local, `local.ensure_ready(abandon=...)` starts the engine. Only one start runs at a time. The request falls back to the remote if the remote came back while it waited.
+  4. The request is proxied inside `local.lease()`, which counts in-flight requests.
+  5. Responses stream and carry `X-Router-Backend`.
+- `RemoteHealth`:
+  - Marks the remote down after `HEALTH_FAILS_DOWN` failures. Down listeners then abort the remote requests still in flight (`UpstreamAborted`). There's no read timeout, because a long prefill sends nothing for minutes.
+  - Marks it up only after `HEALTH_UP_CONFIRM` successes. The on-up hook calls `local.request_stop()`, which drains leases first. If the remote goes down again, `cancel_stop()` calls off a stop that's still draining.
+- `LocalServer` also runs `idle_watch` (stops the engine after `IDLE_TIMEOUT_S`) and `reap_orphan` (kills an engine left over from a router crash, found via the pid file and its command line). It starts and stops the engine as a whole process group.
+- Much of the code in `local_server.py` exists to handle race conditions: start/stop overlap, flapping, cancellation. Its tests are in `tests/test_router_local.py`, against the fake servers. Keep the single-flight and shield patterns when you change it.
 
 ## Layout
 
@@ -62,7 +88,10 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
 - **Shell portability:**
   - `serve.sh` is Linux/bash 5 only.
   - `setup_mac.sh` must stay bash 3.2-compatible: macOS `/bin/bash`, no `${x^^}`, `declare -A`, `mapfile` or `exec {fd}>`.
-- **Model files** (`models/`, `*.gguf`) and the `llama.cpp/` checkout are git-ignored. Never commit them.
+- **Model files** (`models/`, `*.gguf`, `packs/` with Strata's prepared data), `logs/` and the `llama.cpp/` checkout are git-ignored. Never commit them.
+- **Linux ops:**
+  - `systemd/llm.service` is installed by `install_service.sh` (`journalctl --user -u llm -f`).
+  - `expose.sh` publishes the service with `tailscale serve`. `expose.sh --off` resets *all* serve config on that host.
 - **Downloads:** `download.sh` sets `HF_HUB_DISABLE_XET=1`, because Xet stalled on this network.
 - **Benchmark numbers come from measurements.** `config/presets*.env` and `docs/benchmarks.md` are written by the tuners. Don't hand-edit numbers.
 - **Hardware:** the 3090 is sm_86 (Ampere). Blackwell-only engines (e.g. Basalt) don't run on it.
