@@ -45,17 +45,37 @@ model = client.models.list().data[0].id          # the GGUF name; differs per ma
 r = client.chat.completions.create(
     model=model,
     messages=[{"role": "user", "content": "Hello"}],
-    # extra_body=<THINKING_OFF_JSON>,            # see "Thinking off" below
+    extra_body={"chat_template_kwargs": {"enable_thinking": False}},   # thinking off; see below
 )
 print(r.choices[0].message.content)
 ```
 
-Streaming, tool calls and images (`image_url` content parts) all work the same way.
+Streaming, tool calls and images (`image_url` content parts) all work the same way. Other
+apps (chat UIs, editors, agents) use the same three things: pick "OpenAI-compatible", then
+enter the base URL `http://127.0.0.1:8080/v1`, the key and the model id from `/v1/models`.
+
+**From the shell.** This sends the key through a header file, so it stays out of argv and
+shell history:
+
+```bash
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/local-llm/key)") \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"local","messages":[{"role":"user","content":"What is 17*23?"}],
+       "chat_template_kwargs":{"enable_thinking":false}}'
+```
+
+**First request after an idle period.** On the Mac, the router starts the local engine on
+the first request and stops it after `IDLE_TIMEOUT_S` (600 s) without requests. That first
+request waits for the engine to load: about 10–30 s for Strata, more on a cold disk. To load
+it ahead of time, send any small request (the curl above will do). Then
+`curl -s 127.0.0.1:8080/router/status` shows `"state": "ready"` under `local`.
 
 **Thinking off:** `scripts/detect_thinking.py` finds the request field that turns Qwen's
 thinking off and writes it as `THINKING_OFF_JSON=...` to `config/client.$(hostname -s).env`
 (falling back to `config/client.env`). Merge that JSON into the request body (in the
-OpenAI SDK, `extra_body=`).
+OpenAI SDK, `extra_body=`). On both machines today it is
+`{"chat_template_kwargs":{"enable_thinking":false}}`, the value used above.
 
 ## Linux / 3090 setup
 
@@ -217,6 +237,21 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
 - **Status:** `curl -s 127.0.0.1:8080/router/status` shows remote health, local server
   state, and where requests are going. Every response carries an `X-Router-Backend:
   remote|local` header.
+- **Watch the local engine:** Strata comes with a live terminal dashboard. Run it while the
+  router's local engine is up. It passes the key through an environment variable, never argv:
+
+  ```bash
+  STRATA_MONITOR_KEY="$(cat ~/.config/local-llm/key)" ~/.local/bin/strata monitor \
+    --url http://127.0.0.1:8081 --credential-env STRATA_MONITOR_KEY
+  ```
+
+  - **Views:** `1`–`6` switch views (Overview, Serving, Requests, Engine, Hardware, Logs),
+    `r` refreshes and `q` quits.
+  - **Snapshot:** `--once` prints one snapshot instead of the dashboard (`--json` for
+    machine-readable output).
+  - **When it shows nothing:** it watches Strata on `LOCAL_PORT` (8081) directly. When the
+    engine is stopped (idle, or the 3090 is up) it can't connect. After a fallback to
+    llama-server there is no Strata to watch; use `/router/status` and `logs/` instead.
 
 ## Benchmark any endpoint
 
