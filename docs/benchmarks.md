@@ -2,6 +2,8 @@
 
 Generated from `bench/results/results.jsonl` (latest result per machine/engine/preset/config/workload). Greedy, thinking off, 512 max tokens, median of 3 runs.
 
+Mac full-workload rows were measured on the `long` preset; the router default is `max` (same speed, larger context).
+
 | machine | engine | preset | config | workload | decode t/s | prefill t/s | TTFT s | ok |
 |---|---|---|---|---|---|---|---|---|
 | MacBook-Pro.local | llama.cpp-metal f7c9e791e | long | engram=cpu gpu_limit_mb=57344 load_s=3.0 mtp_n=0 quant=UD-IQ4_XS rss_mib=22113 | code | 81.1 | 545.6 | 0.13 | ✓ |

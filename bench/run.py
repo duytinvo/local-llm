@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workloads", nargs="+", default=["code", "prose", "tool"])
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--extra-body", default=None,
-                    help="JSON merged into each request (default: config/client.env thinking-off)")
+                    help="JSON merged into each request (default: thinking-off from config/client.<host>.env, else config/client.env)")
     args = ap.parse_args(argv)
 
     extra = json.loads(args.extra_body) if args.extra_body else thinking_off_body()

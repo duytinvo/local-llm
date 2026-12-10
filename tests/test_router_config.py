@@ -62,6 +62,7 @@ def test_config_precedence_and_url_normalisation(tmp_path):
 def test_config_missing_files_gives_defaults(tmp_path):
     c = load_config(tmp_path / "none", tmp_path / "none2", {})
     assert c.remote_url == "" and c.health_interval_s == 5 and c.local_ready_timeout_s == 180
+    assert c.local_preset == "max"  # same as config/router.env
 
 
 def test_committed_files_load(tmp_path):

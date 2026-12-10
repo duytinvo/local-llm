@@ -85,13 +85,14 @@ The user picked A: the router never retries or re-routes a request once it has s
 | Option | Trade-off |
 |---|---|
 | A. Always 32K | Least memory; long documents fail while away. |
-| **B. One preset, default `long` (131,072) (chosen)** | Memory isn't tight; reserved-but-unused context doesn't slow decode. |
+| **B. One preset, default `max` (196,608) (chosen; was `long` until tuning)** | Memory isn't tight; reserved-but-unused context doesn't slow decode. |
 | C. Size per request (32K, restart at 128K) | Covers both, but a second cold start, request draining, boundary errors, more states. |
 
 The user picked B, with these refinements: the Mac gets its own presets file using the
 **same three names** as the 3090 (`fast`/`long`/`max`), the router setting picks one
-(default `long`), and all three are benchmarked on the Mac. If `max` fits at the same
-speed, the default may move to `max`; presets that prove identical may be dropped.
+(default `max`), and all three are benchmarked on the Mac. The default started as `long`;
+tuning on 2026-12-09 showed `max` runs at the same speed, so the user moved it to `max`.
+Presets that prove identical may be dropped.
 The context size is a single setting so C can be added later without restructuring.
 
 ## Design
@@ -127,7 +128,7 @@ tests/test_router_*.py     # unit tests, no GPU, no network
 | `ROUTER_PORT` | `8080` | Where apps connect (loopback only). |
 | `REMOTE_URL` | *(empty)* | 3090 base URL, e.g. `https://<linux-host>.<tailnet>.ts.net` (no `/v1`). Set in `config/router.local.env`, not the committed file. |
 | `LOCAL_PORT` | `8081` | Local llama-server port (loopback, router-only). |
-| `LOCAL_PRESET` | `long` | Which preset in `presets.mac.env` to start. |
+| `LOCAL_PRESET` | `max` | Which preset in `presets.mac.env` to start. |
 | `IDLE_TIMEOUT_S` | `600` | Stop the local server after this long with no requests. |
 | `HEALTH_INTERVAL_S` | `5` | 3090 health-check period. |
 | `HEALTH_FAILS_DOWN` | `2` | Consecutive failed checks before the 3090 is marked down. |
@@ -164,7 +165,8 @@ like `serve.sh --dry-run`):
 --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
 --host 127.0.0.1 --port LOCAL_PORT --api-key-file KEY --metrics
 [--spec-type draft-mtp --spec-draft-n-max MTP_N]      if MTP_N > 0
-[-ot per_layer_token_embd=CPU --no-mmap]              if ENGRAM=cpu
+[-ot per_layer_token_embd=CPU -lm none]               if ENGRAM=cpu
+                     (-lm none replaces --no-mmap, which llama.cpp removed in Dec 2026)
 ```
 
 States: `stopped → starting → ready → stopping → stopped`.
@@ -217,8 +219,9 @@ For every request under `/v1/`:
 
 Not under `/v1/`: `GET /health` → 200 if the router is running (for apps that probe);
 `GET /router/status` (no key, loopback only) → JSON:
-`{remote: {url, state, last_check, last_ok}, local: {state, preset, pid, in_flight,
-idle_s}, routing_to}`.
+`{problem, remote: {url, state, last_check, last_ok}, local: {state, preset, pid,
+in_flight, idle_s, last_error, problem}, routing_to}`. `problem` is a missing/unreadable
+API key; `local.problem` a bad preset or missing llama-server/model/mmproj file.
 
 Model id: llama-server reports the GGUF file name, so `/v1/models` differs between
 machines. Apps in this project read the id from `/v1/models` (as `bench/` does), so this is
@@ -228,7 +231,7 @@ left as-is. (Builder may add `--alias qwen4-35b-a3b` to the Mac launcher; changi
 ### Running as a service
 
 `scripts/router_service.py install` writes
-`~/Library/LaunchAgents/com.local-llm.router.plist` (RunAtLoad, KeepAlive on crash,
+`~/Library/LaunchAgents/com.local-llm.router.plist` (RunAtLoad, KeepAlive on crash, ExitTimeOut 40 s,
 `WorkingDirectory` = repo root, program `.venv/bin/python -m router`, logs to `logs/`) and
 `launchctl bootstrap gui/$UID …`. `uninstall` reverses it; `status` shows launchctl state
 plus `/router/status`.
@@ -303,7 +306,8 @@ backend directly.
 | 3090 down, local start fails/times out | 503 with cause; next request retries the start |
 | Local server crashes while serving | In-flight requests error; state → stopped; next request restarts |
 | `REMOTE_URL` unset | Router runs local-only and logs a warning |
-| Model files / llama-server / key missing | Router starts, `/router/status` shows the problem; local-routed requests get 503 naming the missing file |
+| Model files / llama-server missing | Router starts, `/router/status` shows it in `local.problem`; local-routed requests get 503 naming the missing file |
+| API key missing | Router starts, logs a warning, `/router/status` shows it in `problem`; every `/v1` request gets 503 `router_misconfigured` naming the file; the file is re-read per request, so creating it fixes this without a restart |
 
 ## Testing
 

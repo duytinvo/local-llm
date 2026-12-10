@@ -59,7 +59,7 @@ def load_config(
         router_port=_num(env, "ROUTER_PORT", "8080", int),
         remote_url=normalise_url(env.get("REMOTE_URL", "")),
         local_port=_num(env, "LOCAL_PORT", "8081", int),
-        local_preset=env.get("LOCAL_PRESET", "long").strip() or "long",
+        local_preset=env.get("LOCAL_PRESET", "max").strip() or "max",
         idle_timeout_s=_num(env, "IDLE_TIMEOUT_S", "600", float),
         health_interval_s=_num(env, "HEALTH_INTERVAL_S", "5", float),
         health_fails_down=_num(env, "HEALTH_FAILS_DOWN", "2", int),
