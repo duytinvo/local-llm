@@ -25,7 +25,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 
 | Sub-project | What | State |
 |---|---|---|
-| 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | code done; live tuning, service and `tailscale serve` pending |
+| 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
 | 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max |
 | 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | later, if the benchmarks justify it |
 
@@ -72,18 +72,36 @@ scripts/serve.sh fast &       # first run; then:
 kill %1
 
 .venv/bin/python scripts/tune.py               # ~1–2 h; rewrites config/presets.env + docs/benchmarks.md
+
+scripts/install_service.sh    # systemd user service "llm" (preset fast), linger on: starts at boot
+scripts/expose.sh             # tailscale serve: https://<linux-host>.<tailnet>.ts.net/v1 (--off to remove)
 ```
 
-Then install the systemd user service and expose it with `tailscale serve` (1a Tasks 12–13,
-pending; see the plan).
+**Presets** (`config/presets.env`, written by the tuner; all use MTP depth 2 and q8_0 KV).
+Decode speeds were measured on the 3090 with llama.cpp f7c9e791e (details in `docs/benchmarks.md`):
 
-**Presets** (`config/presets.env`, values written by the tuner):
+| preset | context | expert layers on CPU | code / prose tok/s | ~97K-token doc | for |
+|---|---|---|---|---|---|
+| `fast` | 32K | 0 | 193 / 143 | n/a | everyday chat and code (service default) |
+| `long` | 128K | 7 | 141 / 102 | 132 tok/s, 55 s to first token | documents, codebases |
+| `max` | 192K | 11 | 123 / 92 | 120 tok/s, 65 s to first token | very large inputs |
 
-| preset | context | for |
-|---|---|---|
-| `fast` | 32K | everyday chat and code (service default) |
-| `long` | 128K | documents, codebases |
-| `max` | 192K | very large inputs |
+The tuner only accepts configs that leave ≥ 768 MiB of VRAM free. Configs with less loaded
+fine but crashed later with CUDA OOM on new request shapes.
+
+**Service:**
+- Logs: `journalctl --user -u llm -f`.
+- Restart: `systemctl --user restart llm`.
+- `Restart=always` brings it back after a crash or an external kill.
+- Switch the preset:
+
+```bash
+systemctl --user edit llm     # add these three lines:
+# [Service]
+# ExecStart=
+# ExecStart=%h/projects/local-llm/scripts/serve.sh long
+systemctl --user restart llm
+```
 
 `scripts/serve.sh <preset> [--dry-run]` binds `127.0.0.1` only, always requires the key,
 and prints an OOM hint if the preset doesn't fit.
