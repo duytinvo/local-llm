@@ -126,20 +126,30 @@ if [ "$STRATA_OK" = 1 ]; then
   fi
   if ! STRATA_WHY="$("$PY" -m router.strata check 2>&1)"; then
     say "Strata profile: $STRATA_WHY"
-    say "preparing the Strata profile (a short launch, then stop)"
-    STRATA_MODEL="$(printf '%s' "$QUANT" | tr '[:upper:]' '[:lower:]')"
-    if MAX_CTX="$("$PY" -c 'from router.presets import load_preset, ROOT; print(load_preset(ROOT / "config" / "presets.mac.env", "max").ctx)')" \
-       && "$STRATA" launch --model "$STRATA_MODEL" --family qwen4-35b-a3b \
-            --model-path "$ROOT/$MODEL_DIR" --context "$MAX_CTX" --kv int8 \
-            --vision gpu --mtp on --effort off --tune skip --access local \
-            --port "${STRATA_PREP_PORT:-8092}" --no-api-key --no-tui --yes; then
-      "$STRATA" launch --stop || true
-      if ! "$PY" -m router.strata generate --model-dir "$ROOT/$MODEL_DIR"; then
-        todo "generate the Strata profile: $PY -m router.strata generate --model-dir $ROOT/$MODEL_DIR"
-      fi
+    # Never load Strata beside the router's running engine (two engines do not fit in
+    # memory), nor rewrite the prepared files a running Strata uses.
+    LOCAL_PORT="$("$PY" -c 'from router.config import load_config; print(load_config().local_port)' 2>/dev/null || echo 8081)"
+    LOCAL_PID="$(head -n 1 logs/local-server.pid 2>/dev/null || true)"
+    if curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$LOCAL_PORT/health" \
+       || { [ -n "$LOCAL_PID" ] && kill -0 "$LOCAL_PID" 2>/dev/null; }; then
+      say "the router's local engine is running (port $LOCAL_PORT); not preparing Strata beside it"
+      todo "stop the router's local engine first (e.g. stop the router service), then re-run scripts/setup_mac.sh"
     else
-      "$STRATA" launch --stop >/dev/null 2>&1 || true
-      todo "prepare Strata: strata launch (see step 5b in scripts/setup_mac.sh), then router.strata generate"
+      say "preparing the Strata profile (a short launch, then stop)"
+      STRATA_MODEL="$(printf '%s' "$QUANT" | tr '[:upper:]' '[:lower:]')"
+      if MAX_CTX="$("$PY" -c 'from router.presets import load_preset, ROOT; print(load_preset(ROOT / "config" / "presets.mac.env", "max").ctx)')" \
+         && "$STRATA" launch --model "$STRATA_MODEL" --family qwen4-35b-a3b \
+              --model-path "$ROOT/$MODEL_DIR" --context "$MAX_CTX" --kv int8 \
+              --vision gpu --mtp on --effort off --tune skip --access local \
+              --port "${STRATA_PREP_PORT:-8092}" --no-api-key --no-tui --yes; then
+        "$STRATA" launch --stop || true
+        if ! "$PY" -m router.strata generate --model-dir "$ROOT/$MODEL_DIR"; then
+          todo "generate the Strata profile: $PY -m router.strata generate --model-dir $ROOT/$MODEL_DIR"
+        fi
+      else
+        "$STRATA" launch --stop >/dev/null 2>&1 || true
+        todo "prepare Strata: strata launch (see step 5b in scripts/setup_mac.sh), then router.strata generate"
+      fi
     fi
   else
     say "Strata profile is current"

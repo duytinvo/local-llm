@@ -28,7 +28,7 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
 - `router/`: aiohttp router (Mac).
   - `app.py`: proxy and routing.
   - `health.py`: remote monitor.
-  - `local_server.py`: llama-server lifecycle.
+  - `local_server.py`: local engine lifecycle (start, leases, drain, stop) and the sticky fallback to llama.cpp.
   - `strata.py`: Strata profile generation and checks, run profile, command, env, ready check; CLI (`generate`, `scrub-keys`, `check`, `fetch-mmproj`).
   - `engines.py`: `Engine`, `EngineError`, `make_engines` (Strata first, llama.cpp fallback).
   - `presets.py`: Mac presets → llama-server args.
@@ -43,7 +43,7 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
   - `specs/` and `plans/` are the source of truth for design decisions.
   - Read the relevant spec before changing behaviour, and update it when the design changes.
 - `tests/`
-  - `fake_llama_server.py`, `fake_openai_server.py`: stubs used instead of real servers.
+  - `fake_llama_server.py`, `fake_strata_server.py`, `fake_openai_server.py`: stubs used instead of real servers.
   - Nothing in the test suite needs a GPU or the model.
 
 ## Rules and gotchas

@@ -151,9 +151,11 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
 - **The key and Strata:** the key reaches Strata only through the `STRATA_API_KEY`
   environment variable, never argv or a file the router writes. The run profile for each
   start is `logs/strata-run.json` (mode 0600, no key).
-- **Updating Strata is manual:** run `strata update`, re-run `scripts/setup_mac.sh` (until
-  then a version mismatch makes the profile stale and the router falls back), then re-run
-  the bench. Strata numbers: `docs/benchmarks.md`.
+- **Updating Strata is manual:** run `strata update`, stop the router's local engine (e.g.
+  stop the router service), re-run `scripts/setup_mac.sh` (until then a version mismatch
+  makes the profile stale and the router falls back), then re-run the bench. The setup
+  skips preparing Strata while the local engine is running (two engines don't fit in
+  memory) and lists it as a to-do. Strata numbers: `docs/benchmarks.md`.
 - **Status:** `curl -s 127.0.0.1:8080/router/status` shows remote health, local server
   state, and where requests are going. Every response carries an `X-Router-Backend:
   remote|local` header.
