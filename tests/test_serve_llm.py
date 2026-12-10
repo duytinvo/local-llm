@@ -100,9 +100,37 @@ def test_unit_file_values():
         assert want in lines
 
 
-def test_committed_llm_env_is_current_behaviour():
-    text = (ROOT / "config" / "llm.env").read_text().splitlines()
-    assert "ENGINE=strata" in text and "PRESET=max" in text
+def _committed(path):
+    """A file as committed at HEAD (not the working copy: llm_engine.sh rewrites config/llm.env)."""
+    try:
+        r = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"],
+                           capture_output=True, text=True)
+    except FileNotFoundError:
+        pytest.skip("git not available")
+    if r.returncode != 0:
+        pytest.skip(f"{path} not readable from a git checkout")
+    return r.stdout
+
+
+def test_committed_llm_env_is_well_formed(tmp_path):
+    """Whichever engine is committed, serve_llm.sh accepts it with the committed presets."""
+    llm_env = _committed("config/llm.env")
+    engines = [ln.split("=", 1)[1].strip() for ln in llm_env.splitlines()
+               if ln.strip().startswith("ENGINE=")]
+    assert engines and engines[-1] in {"strata", "llama.cpp"}
+    env_file = tmp_path / "llm.env"
+    env_file.write_text(llm_env)
+    pfile = tmp_path / "strata.presets.env"
+    pfile.write_text(_committed("config/strata.presets.env"))
+    lfile = tmp_path / "presets.env"
+    lfile.write_text(_committed("config/presets.env"))
+    r = subprocess.run(
+        [str(SCRIPT), "--dry-run"], capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "LLM_ENV_FILE": str(env_file),
+             "STRATA_PRESETS_FILE": str(pfile), "PRESETS_FILE": str(lfile)})
+    assert r.returncode == 0, r.stderr
+    want = "serve_strata.sh" if engines[-1] == "strata" else "serve.sh"
+    assert r.stdout.split()[0].endswith("/" + want)
 
 
 def test_unknown_llama_preset_exits_2(tmp_path):
