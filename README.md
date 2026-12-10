@@ -115,12 +115,14 @@ fine but crashed later with CUDA OOM on new request shapes.
 **Service:**
 - The `llm` unit runs `scripts/serve_llm.sh`, which reads `config/llm.env` (`ENGINE`, `PRESET`).
   `scripts/lib_llm.sh` holds the shared parser and unit renderer.
-- Logs: `journalctl --user -u llm -f`; Strata also writes `logs/strata-service.log`.
+- Logs: `journalctl --user -u llm -f`; Strata also writes `logs/strata-service.log`, which
+  is never rotated: truncate it by hand now and then, with the service stopped.
 - Restart: `systemctl --user restart llm`. `Restart=always` brings it back after a crash.
 - Stop: `systemctl --user stop llm`. `Restart=always` doesn't undo an explicit stop. It
   starts again at boot, or with `systemctl --user start llm`.
 - Watchdog: if Strata reports `loaded: false` for 30 s after its first load, the service
-  exits 3 and systemd restarts it.
+  exits 3 and systemd restarts it. So an authenticated `POST /unload` to Strata restarts the
+  unit after 30 s; to free the GPU, stop the service instead.
 - Binds `127.0.0.1` only and always requires the key.
 
 **Switch engine or preset** (only with `llm_engine.sh`, which owns `config/llm.env`):

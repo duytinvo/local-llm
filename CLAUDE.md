@@ -2,8 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-A private OpenAI-compatible endpoint for Qwen4-35B-A3B via llama.cpp: a Linux RTX 3090
-server (sub-project 1a) and a Mac router with an on-demand local fallback (1b). See
+A private OpenAI-compatible endpoint for Qwen4-35B-A3B: a Linux RTX 3090 server running
+Strata (llama.cpp as rollback; 1a) and a Mac router with an on-demand local fallback
+(Strata, else llama.cpp; 1b). See
 README.md for setup and usage.
 
 Status: 1a, 1b and 1c are done. The `llm` systemd user service on the 3090 (on the tailnet)
