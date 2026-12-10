@@ -63,8 +63,8 @@ def test_config_missing_files_gives_defaults(tmp_path):
     assert c.remote_url == "" and c.health_interval_s == 5 and c.local_ready_timeout_s == 180
 
 
-def test_committed_files_load():
-    c = load_config(environ={})
+def test_committed_files_load(tmp_path):
+    c = load_config(local_file=tmp_path / "none", environ={})
     assert c.remote_url == "" and c.local_preset == "long"
     p = load_preset(c.presets_file, c.local_preset)
     assert p.ctx == 131072
