@@ -3,3 +3,8 @@ huggingface_hub>=0.34
 pytest>=8
 aiohttp>=3.10
 pytest-aiohttp>=1.0
+# llama.cpp's gguf-py (scripts/strata_pack_check.py) and Strata's converter tools (scripts/setup_strata.sh)
+numpy>=2.0
+pyyaml>=6
+tqdm>=4
+regex>=2024
