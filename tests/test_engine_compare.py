@@ -1,0 +1,330 @@
+"""engine_compare.py: configs, verdict and summary (pure parts)."""
+import copy
+from pathlib import Path
+
+import pytest
+
+import engine_compare as ec
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+# --- fixtures ---------------------------------------------------------------------------------
+
+def _wl(decode, ttft=0.5, prompt=1000, ok=True, error=None):
+    rec = {"decode_tps": decode, "ttft_s": ttft, "prompt_tokens": prompt, "ok": ok}
+    if error:
+        rec["error"] = error
+    return rec
+
+
+def _scenario(name, wall, reqs, ok=True):
+    return {"scenario": name, "wall_s": wall, "ok": ok, "requests": reqs}
+
+
+def _req(workload, ttft, ok=True, error=None, prompt=1000):
+    return {"workload": workload, "ttft_s": ttft, "decode_tps": 50.0, "total_s": 10.0,
+            "prompt_tokens": prompt, "completion_tokens": 512, "ok": ok, "error": error}
+
+
+LIVE_OK = {"multi_turn_tools": "ok", "parallel_tools": "ok", "stream_tools": "ok",
+           "thinking_off": "ok", "long_sampled": "ok", "auth_required": "ok"}
+
+
+def _result(name, decode=100.0, ttft100k=40.0, prompt100k=100_500, two_wall=20.0,
+            chat_ttft=60.0, swap=0, live=None, error=None):
+    workloads = {"code": _wl(decode), "prose": _wl(decode), "tool": _wl(decode),
+                 "long32k": _wl(decode, ttft=10.0, prompt=30_000),
+                 "long100k": _wl(decode, ttft=ttft100k, prompt=prompt100k)}
+    scenarios = {
+        "two_agents": _scenario("two_agents", two_wall, [_req("code", 0.3), _req("code", 0.3)]),
+        "chat_behind_doc": _scenario("chat_behind_doc", 70.0,
+                                     [_req("long100k", 40.0, prompt=100_500),
+                                      _req("prose", chat_ttft)]),
+    }
+    return ec.ConfigResult(
+        config=ec.CONFIGS[name], version="v1", workloads=workloads, scenarios=scenarios,
+        live=dict(LIVE_OK if live is None else live),
+        memory={"peak_vram_mib": 23000, "peak_rss_mib": 15000, "own_swap_mib": swap,
+                "system_swap_growth_mib": 0},
+        error=error, notes=[])
+
+
+def _all_pass():
+    """Strata baseline, plus an ollama-2 that passes every criterion."""
+    return {"strata": _result("strata", decode=100.0, ttft100k=40.0, two_wall=20.0,
+                              chat_ttft=60.0),
+            "ollama-2": _result("ollama-2", decode=90.0, ttft100k=44.0, two_wall=14.0,
+                                chat_ttft=3.0, swap=10)}
+
+
+def _failed(v):
+    return [k for k, c in v.criteria.items() if c.passed is False]
+
+
+# --- configs ----------------------------------------------------------------------------------
+
+def test_configs_exact():
+    c = ec.CONFIGS
+    assert list(c) == ["strata", "llama.cpp-max", "llama.cpp-np2", "ollama-1", "ollama-2"]
+    assert (c["strata"].engine, c["strata"].port, c["strata"].ctx) == ("strata", 8081, 196608)
+    assert c["strata"].extra == {"quant": "UD-IQ4_XS", "spec": 3, "spec_min_p": 0.35}
+    assert (c["llama.cpp-max"].port, c["llama.cpp-max"].preset,
+            c["llama.cpp-max"].parallel) == (8082, "max", 1)
+    assert (c["llama.cpp-np2"].port, c["llama.cpp-np2"].preset,
+            c["llama.cpp-np2"].parallel) == (8082, "long", 2)
+    assert c["llama.cpp-np2"].ctx >= 131072
+    assert (c["ollama-1"].port, c["ollama-1"].ctx, c["ollama-1"].parallel) == (11434, 196608, 1)
+    assert (c["ollama-2"].port, c["ollama-2"].ctx, c["ollama-2"].parallel) == (11434, 131072, 2)
+    assert [n for n, cfg in c.items() if cfg.candidate] == ["ollama-2"]
+    assert all(cfg.port != 8080 for cfg in c.values())
+
+
+def test_thresholds_exact():
+    assert ec.THRESHOLDS == {"decode_min_ratio": 0.85, "long100k_ttft_max_ratio": 1.15,
+                             "long100k_min_prompt_tokens": 90000,
+                             "two_agents_wall_max_ratio": 0.75, "chat_ttft_max_s": 5.0,
+                             "own_swap_max_mib": 64}
+
+
+def test_ollama_server_env():
+    env = ec.ollama_server_env(ec.CONFIGS["ollama-2"])
+    assert env == {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_FLASH_ATTENTION": "1",
+                   "OLLAMA_KV_CACHE_TYPE": "q8_0", "OLLAMA_NUM_PARALLEL": "2"}
+    assert ec.ollama_server_env(ec.CONFIGS["ollama-1"])["OLLAMA_NUM_PARALLEL"] == "1"
+    assert ec.OLLAMA_THINKING_OFF == {"reasoning_effort": "none"}
+
+
+def test_modelfile_text():
+    text = ec.modelfile_text(Path("/m/Qwen4-35B-A3B-UD-IQ4_XS.gguf"), 131072)
+    assert text == ("FROM /m/Qwen4-35B-A3B-UD-IQ4_XS.gguf\n"
+                    "PARAMETER num_ctx 131072\n"
+                    "PARAMETER temperature 0\n")
+
+
+def test_ollama_env_placeholders():
+    from common import parse_env
+    env = parse_env((ROOT / "config" / "ollama.env").read_text())
+    assert env["OLLAMA_VERSION"] == "" and env["OLLAMA_SHA256"] == ""
+    assert env["OLLAMA_DIR"] == "~/.local/ollama-<ver>"
+    assert env["OLLAMA_MODEL_FILE"] == "models/ollama/Qwen4-35B-A3B-UD-IQ4_XS.gguf"
+
+
+# --- verdict ----------------------------------------------------------------------------------
+
+def test_verdict_all_pass():
+    v = ec.verdict(_all_pass())
+    assert v.overall is True
+    assert all(c.passed is True for c in v.criteria.values()), v.criteria
+    assert set(v.criteria) == {"decode_code", "decode_prose", "decode_long100k",
+                               "ttft_long100k", "context_long100k", "two_agents",
+                               "chat_behind_doc", "swap", "live_checks"}
+
+
+def test_decode_below_085_fails():
+    r = _all_pass()
+    r["ollama-2"].workloads["prose"]["decode_tps"] = 84.0  # 0.84x
+    v = ec.verdict(r)
+    assert _failed(v) == ["decode_prose"] and v.overall is False
+
+
+def test_decode_exactly_085_passes():
+    r = _all_pass()
+    r["ollama-2"].workloads["code"]["decode_tps"] = 85.0
+    assert ec.verdict(r).criteria["decode_code"].passed is True
+
+
+def test_ttft_above_115_fails():
+    r = _all_pass()
+    r["ollama-2"].workloads["long100k"]["ttft_s"] = 46.4  # 1.16x
+    v = ec.verdict(r)
+    assert _failed(v) == ["ttft_long100k"] and v.overall is False
+
+
+def test_truncated_long100k_in_ollama2_fails():
+    r = _all_pass()
+    r["ollama-2"].workloads["long100k"].update(prompt_tokens=65_536)
+    v = ec.verdict(r)
+    assert "context_long100k" in _failed(v) and v.overall is False
+    assert "65536" in v.criteria["context_long100k"].detail
+
+
+def test_failed_long100k_record_fails_context():
+    r = _all_pass()
+    r["ollama-2"].workloads["long100k"].update(ok=False, error="prompt truncated: 65536 < 90000")
+    v = ec.verdict(r)
+    assert v.criteria["context_long100k"].passed is False
+    assert "prompt truncated" in v.criteria["context_long100k"].detail
+
+
+def test_two_agents_076_fails():
+    r = _all_pass()
+    r["ollama-2"].scenarios["two_agents"]["wall_s"] = 15.2  # 0.76x of 20
+    v = ec.verdict(r)
+    assert _failed(v) == ["two_agents"] and v.overall is False
+
+
+def test_two_agents_scenario_not_ok_fails():
+    r = _all_pass()
+    s = r["ollama-2"].scenarios["two_agents"]
+    s["ok"] = False
+    s["requests"][1].update(ok=False, error="APITimeoutError: boom")
+    v = ec.verdict(r)
+    assert v.criteria["two_agents"].passed is False
+    assert "APITimeoutError" in v.criteria["two_agents"].detail
+
+
+def test_chat_ttft_51_fails():
+    r = _all_pass()
+    r["ollama-2"].scenarios["chat_behind_doc"]["requests"][1]["ttft_s"] = 5.1
+    v = ec.verdict(r)
+    assert _failed(v) == ["chat_behind_doc"] and v.overall is False
+
+
+def test_swap_65_fails():
+    r = _all_pass()
+    r["ollama-2"].memory["own_swap_mib"] = 65
+    v = ec.verdict(r)
+    assert _failed(v) == ["swap"] and v.overall is False
+
+
+def test_live_check_fail_fails():
+    r = _all_pass()
+    r["ollama-2"].live["parallel_tools"] = "FAIL only one tool call"
+    v = ec.verdict(r)
+    assert _failed(v) == ["live_checks"] and v.overall is False
+    assert "parallel_tools" in v.criteria["live_checks"].detail
+
+
+def test_auth_required_is_needs_proxy_not_fail():
+    r = _all_pass()
+    r["ollama-2"].live["auth_required"] = "needs proxy"
+    v = ec.verdict(r)
+    assert v.criteria["live_checks"].passed is True and v.overall is True
+    assert "needs proxy" in v.criteria["live_checks"].detail
+
+
+def test_needs_proxy_only_allowed_for_auth_required():
+    r = _all_pass()
+    r["ollama-2"].live["stream_tools"] = "needs proxy"
+    assert ec.verdict(r).criteria["live_checks"].passed is False
+
+
+def test_missing_required_live_check_is_undecided():
+    r = _all_pass()
+    del r["ollama-2"].live["thinking_off"]
+    v = ec.verdict(r)
+    assert v.criteria["live_checks"].passed is None and v.overall is False
+    assert "thinking_off" in v.criteria["live_checks"].detail
+
+
+def test_verdict_uses_single_config():
+    """ollama-1 passes the speed bar, ollama-2 only the parallel bar: no mixing, overall False."""
+    r = _all_pass()
+    r["ollama-1"] = _result("ollama-1", decode=95.0, ttft100k=41.0, two_wall=40.0,
+                            chat_ttft=60.0)
+    for w in ("code", "prose", "long100k"):
+        r["ollama-2"].workloads[w]["decode_tps"] = 60.0
+    v = ec.verdict(r)
+    assert v.overall is False
+    assert {"decode_code", "decode_prose", "decode_long100k"} <= set(_failed(v))
+    assert v.criteria["two_agents"].passed is True
+    # ollama-1 is judged too, but only for information
+    assert v.informational["ollama-1"]["decode_code"].passed is True
+    assert v.informational["ollama-1"]["two_agents"].passed is False
+
+
+def test_missing_strata_baseline_is_undecided():
+    r = _all_pass()
+    del r["strata"]
+    v = ec.verdict(r)
+    assert v.overall is False
+    for k in ("decode_code", "decode_prose", "decode_long100k", "ttft_long100k", "two_agents"):
+        assert v.criteria[k].passed is None, k
+        assert "Strata" in v.criteria[k].detail and "missing" in v.criteria[k].detail
+    # criteria that do not need Strata are still judged
+    assert v.criteria["chat_behind_doc"].passed is True
+    assert v.criteria["swap"].passed is True
+    assert "undecided" in ec.overall_line(v).lower()
+
+
+def test_missing_strata_workload_is_undecided():
+    r = _all_pass()
+    r["strata"].workloads["code"] = None
+    v = ec.verdict(r)
+    assert v.criteria["decode_code"].passed is None and v.overall is False
+
+
+def test_missing_ollama2_is_undecided_with_error():
+    r = _all_pass()
+    r["ollama-2"] = ec.ConfigResult(config=ec.CONFIGS["ollama-2"], version=None, workloads={},
+                                    scenarios={}, live={}, memory={},
+                                    error="did not start: out of memory", notes=[])
+    v = ec.verdict(r)
+    assert v.overall is False
+    assert all(c.passed is None for c in v.criteria.values())
+    assert "out of memory" in v.criteria["decode_code"].detail
+
+
+def test_overall_line():
+    v = ec.verdict(_all_pass())
+    assert "PASS" in ec.overall_line(v)
+    r = _all_pass()
+    r["ollama-2"].memory["own_swap_mib"] = 65
+    line = ec.overall_line(ec.verdict(r))
+    assert "FAIL" in line and "swap" in line
+
+
+# --- summary ----------------------------------------------------------------------------------
+
+META = {"date": "2026-12-10T12:00:00", "gpu": "NVIDIA GeForce RTX 3090", "host": "box"}
+
+
+def test_summary_has_header_meta_tables_and_verdict():
+    r = _all_pass()
+    r["llama.cpp-np2"] = _result("llama.cpp-np2", decode=95.0)
+    r["llama.cpp-np2"].notes.append("per-slot ctx 131072")
+    v = ec.verdict(r)
+    text = ec.render_summary(r, v, META)
+    assert "generated by engine_compare.py; do not hand-edit" in text
+    assert "NVIDIA GeForce RTX 3090" in text and "2026-12-10T12:00:00" in text
+    for name in ("strata", "ollama-2", "llama.cpp-np2"):
+        assert f"## {name}" in text
+    assert "per-slot ctx 131072" in text
+    assert "| criterion | threshold | ollama-2 | Strata | ratio | result |" in text
+    assert "0.90×" in text  # decode ratio 90/100
+    assert ec.overall_line(v) in text
+    assert "llama.cpp-np2" in text.split("## Verdict")[1]  # informational rows
+
+
+def test_summary_lists_failures_with_reason():
+    r = _all_pass()
+    r["ollama-1"] = ec.ConfigResult(config=ec.CONFIGS["ollama-1"], version=None, workloads={},
+                                    scenarios={}, live={}, memory={},
+                                    error="did not start: CUDA out of memory", notes=[])
+    r["ollama-2"].workloads["long100k"].update(ok=False,
+                                               error="prompt truncated: 65536 < 90000 tokens")
+    r["ollama-2"].live["parallel_tools"] = "FAIL only one tool call"
+    s = r["ollama-2"].scenarios["two_agents"]
+    s["ok"] = False
+    s["requests"][1].update(ok=False, error="APITimeoutError: boom")
+    text = ec.render_summary(r, ec.verdict(r), META)
+    assert "did not start: CUDA out of memory" in text
+    assert "prompt truncated: 65536 < 90000 tokens" in text
+    assert "FAIL only one tool call" in text
+    assert "APITimeoutError: boom" in text
+    assert "FAIL" in ec.overall_line(ec.verdict(r))
+
+
+def test_summary_undecided_shown():
+    r = _all_pass()
+    del r["strata"]
+    text = ec.render_summary(r, ec.verdict(r), META)
+    assert "undecided" in text
+
+
+def test_verdict_does_not_mutate_results():
+    r = _all_pass()
+    before = copy.deepcopy(r)
+    ec.render_summary(r, ec.verdict(r), META)
+    assert r == before
