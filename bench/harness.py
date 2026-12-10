@@ -40,6 +40,24 @@ def median_metrics(runs: list[dict]) -> dict:
     return out
 
 
+def prompt_problem(wl: Workload, prompt_tokens: int | None) -> str | None:
+    """Why the server's prompt count fails wl's floor, or None. Missing or 0 fails too."""
+    floor = wl.min_prompt_tokens
+    if floor is None:
+        return None
+    if not prompt_tokens:
+        return "server reported no prompt_tokens; cannot confirm the document was not truncated"
+    if prompt_tokens < floor:
+        return f"prompt truncated: {prompt_tokens} < {floor} tokens"
+    return None
+
+
+def reasoning_text(delta) -> str:
+    """Thinking output in a stream delta: llama.cpp/Strata say reasoning_content, Ollama reasoning."""
+    extra = delta.model_extra or {}
+    return extra.get("reasoning_content") or extra.get("reasoning") or ""
+
+
 def completion_tokens_from(usage_ct: int | None, timings: dict | None,
                            chunk_count: int) -> tuple[int | None, str]:
     """Best available completion-token count and where it came from."""
@@ -81,7 +99,7 @@ def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
         if not ch.choices:
             continue
         d = ch.choices[0].delta
-        reasoning = (d.model_extra or {}).get("reasoning_content") or ""
+        reasoning = reasoning_text(d)
         if d.content or reasoning or d.tool_calls:
             times.append(now)
         if d.content:
@@ -98,12 +116,14 @@ def run_once(client, model: str, wl: Workload, extra_body: dict | None) -> dict:
     ct, token_source = completion_tokens_from(
         usage.completion_tokens if usage else None, timings, len(times))
     m = compute_metrics(t0, times, pt, ct)
+    problem = prompt_problem(wl, pt)
     m.update(
         prompt_tokens=pt,
         completion_tokens=ct,
         token_source=token_source,
         server_timings=timings,
-        ok=wl.check("".join(text), tool_name, "".join(tool_args)),
+        ok=wl.check("".join(text), tool_name, "".join(tool_args)) and problem is None,
+        problem=problem,
     )
     return m
 
@@ -118,6 +138,9 @@ def run_workload(client, model: str, wl: Workload, extra_body: dict | None,
     m["prompt_tokens"] = results[-1]["prompt_tokens"]
     m["token_source"] = results[-1]["token_source"]
     m["server_timings"] = results[-1]["server_timings"]
+    problem = next((r["problem"] for r in results if r.get("problem")), None)
+    if problem:
+        m["error"] = problem
     return m
 
 
@@ -142,13 +165,24 @@ def append_record(rec: dict, path: Path = RESULTS) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
+def pick_model(available: list[str], wanted: str | None) -> str:
+    """wanted if the server lists it; None means the first listed model."""
+    if wanted is None:
+        return available[0]
+    if wanted not in available:
+        raise ValueError(f"model {wanted!r} not served; available: {', '.join(available)}")
+    return wanted
+
+
 def bench_endpoint(base_url: str, api_key: str, engine: str, engine_version: str,
                    preset: str, config: dict, workloads: list[str], runs: int = 3,
-                   extra_body: dict | None = None, results_path: Path = RESULTS) -> list[dict]:
-    from openai import OpenAI
-
-    client = OpenAI(base_url=base_url, api_key=api_key, timeout=1800)
-    model = client.models.list().data[0].id
+                   extra_body: dict | None = None, results_path: Path = RESULTS,
+                   model: str | None = None, client=None) -> list[dict]:
+    """client is for tests; by default an OpenAI client for base_url is built."""
+    if client is None:
+        from openai import OpenAI
+        client = OpenAI(base_url=base_url, api_key=api_key, timeout=1800)
+    model = pick_model([m.id for m in client.models.list().data], model)
     records = []
     for name in workloads:
         try:
