@@ -1,0 +1,159 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from router.strata import (
+    ProfileError, find_launch_config, generate_profile, installed_version,
+    profile_problem, scrub_launch_keys,
+)
+
+SECRET = "sk-test-SECRET-123"
+
+
+def _launch(tmp_path, name, model_dir, mtime=None, missing=False, key=SECRET):
+    gguf = tmp_path / "model" / "trunk40.gguf"
+    gguf.parent.mkdir(exist_ok=True)
+    if not missing:
+        gguf.write_text("x")
+    mm = tmp_path / "model" / "mmproj.gguf"
+    mm.write_text("x")
+    tok = tmp_path / "tok.json"
+    tok.write_text("{}")
+    cfg = {
+        "exe": "component:strata-q4-lite",
+        "args": ["--model", str(gguf), "--mmproj", str(mm), "--max-context", "131072",
+                 "--draft-costs-key", "auto"],
+        "cwd": str(tmp_path), "tokenizer": str(tok), "port": 8090, "host": "0.0.0.0",
+        "api_key": key, "own_gguf_dir": str(model_dir),
+    }
+    p = tmp_path / "state" / name
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(json.dumps(cfg))
+    p.chmod(0o644)
+    if mtime:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+@pytest.fixture
+def model_dir(tmp_path):
+    d = tmp_path / "model"
+    d.mkdir()
+    return d
+
+
+@pytest.fixture
+def launch_cfg(tmp_path, model_dir):
+    return _launch(tmp_path, "a.json", model_dir)
+
+
+@pytest.fixture
+def launch_cfg_missing_file(tmp_path, model_dir):
+    return _launch(tmp_path, "a.json", model_dir, missing=True)
+
+
+@pytest.fixture
+def state_dir(tmp_path, model_dir, launch_cfg):
+    return launch_cfg.parent
+
+
+@pytest.fixture
+def fake_install(tmp_path):
+    root = tmp_path / "inst"
+    (root / "terminal/0.1.77/bin").mkdir(parents=True)
+    (root / "terminal/0.1.77/bin/strata").write_text("#!/bin/sh\n")
+    (root / "terminal/current").symlink_to("0.1.77")
+    (root / "bin").mkdir()
+    (root / "bin/strata").symlink_to(root / "terminal/current/bin/strata")
+    return root
+
+
+def test_generate_strips_key_port_forces_host(launch_cfg, tmp_path):
+    out = tmp_path / "strata.mac.json"
+    d = generate_profile(launch_cfg, out, "0.1.77")
+    text = out.read_text()
+    assert "api_key" not in d and "port" not in d and SECRET not in text
+    assert "--draft-costs-key" in d["args"]
+    assert d["host"] == "127.0.0.1" and d["strata_version"] == "0.1.77"
+    assert out.stat().st_mode & 0o777 == 0o600
+    assert json.loads(text) == d
+
+
+def test_generate_missing_path_is_error(launch_cfg_missing_file, tmp_path):
+    with pytest.raises(ProfileError, match="trunk40.gguf"):
+        generate_profile(launch_cfg_missing_file, tmp_path / "p.json", "0.1.77")
+
+
+def test_find_launch_config_picks_newest_for_model_dir(tmp_path, model_dir):
+    _launch(tmp_path, "old.json", model_dir, mtime=1000)
+    new = _launch(tmp_path, "new.json", model_dir, mtime=3000)
+    _launch(tmp_path, "other.json", tmp_path / "elsewhere", mtime=5000)
+    _launch(tmp_path, "new.choices.json", model_dir, mtime=9000)
+    assert find_launch_config(tmp_path / "state", model_dir) == new
+
+
+def test_find_launch_config_none_is_error(tmp_path, model_dir):
+    _launch(tmp_path, "other.json", tmp_path / "elsewhere")
+    with pytest.raises(ProfileError):
+        find_launch_config(tmp_path / "state", model_dir)
+
+
+def test_installed_version_follows_symlinks(fake_install):
+    assert installed_version(fake_install / "bin/strata") == "0.1.77"
+    assert installed_version(Path("/nonexistent/strata")) is None
+
+
+def test_profile_problem_cases(tmp_path, fake_install, launch_cfg):
+    binp = fake_install / "bin/strata"
+    prof = tmp_path / "strata.mac.json"
+    cfg = SimpleNamespace(strata_bin=binp, strata_profile=prof)
+
+    missing_bin = SimpleNamespace(strata_bin=tmp_path / "nope", strata_profile=prof)
+    assert profile_problem(missing_bin) == f"strata not found: {tmp_path / 'nope'}"
+    assert profile_problem(cfg) == (
+        f"Strata profile not found: {prof} (run scripts/setup_mac.sh)")
+
+    generate_profile(launch_cfg, prof, "0.1.77")
+    assert profile_problem(cfg) is None
+
+    d = json.loads(prof.read_text())
+    d["strata_version"] = "0.1.70"
+    prof.write_text(json.dumps(d))
+    assert profile_problem(cfg) == (
+        "Strata profile is for 0.1.70, installed is 0.1.77 (run scripts/setup_mac.sh)")
+
+    d["strata_version"] = "0.1.77"
+    prof.write_text(json.dumps(d))
+    (tmp_path / "model/trunk40.gguf").unlink()
+    assert "trunk40.gguf" in profile_problem(cfg)
+
+
+def test_scrub_launch_keys(state_dir, model_dir, tmp_path):
+    _launch(tmp_path, "empty.json", model_dir, key="")
+    changed = scrub_launch_keys(state_dir)
+    assert changed and all(SECRET not in p.read_text() for p in state_dir.glob("*.json"))
+    assert all(p.stat().st_mode & 0o777 == 0o644 for p in changed)
+    assert [p.name for p in changed] == ["a.json"]
+    assert scrub_launch_keys(state_dir) == []
+
+
+def test_cli_generate_and_scrub(launch_cfg, model_dir, tmp_path, fake_install):
+    out = tmp_path / "out.json"
+    root = Path(__file__).resolve().parent.parent
+    env = {**os.environ, "STRATA_BIN": str(fake_install / "bin/strata")}
+    r = subprocess.run(
+        [sys.executable, "-m", "router.strata", "generate", "--state-dir", str(launch_cfg.parent),
+         "--model-dir", str(model_dir), "--out", str(out)],
+        cwd=root, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "0.1.77"
+    assert SECRET not in out.read_text()
+    r = subprocess.run([sys.executable, "-m", "router.strata", "scrub-keys", "--state-dir",
+                        str(launch_cfg.parent)], cwd=root, capture_output=True, text=True)
+    assert r.returncode == 0
+    assert SECRET not in launch_cfg.read_text()
