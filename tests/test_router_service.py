@@ -12,6 +12,8 @@ def test_plist(tmp_path):
     assert d["StandardOutPath"] == str(tmp_path / "logs/router.log")
     assert d["StandardErrorPath"] == str(tmp_path / "logs/router.log")
     assert d["RunAtLoad"] is True
+    # time for the router to stop llama-server before launchd SIGKILLs it
+    assert d["ExitTimeOut"] == 40
 
 
 def test_plist_path_uses_home_at_call_time(tmp_path, monkeypatch):

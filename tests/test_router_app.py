@@ -349,9 +349,67 @@ async def test_main_runs_app_and_cleans_up(tmp_path, monkeypatch, caplog):
     assert entry.main([]) == 0
     assert ran["host"] == "127.0.0.1" and ran["port"] == cfg.router_port
     assert ran["handler_cancellation"] is True
+    # well under launchd's ExitTimeOut, so the local server is stopped before SIGKILL
+    assert ran["shutdown_timeout"] == 5
     assert "REMOTE_URL is not set" in caplog.text
     app = ran["app"]
     app.freeze()
     await app.startup()  # starts the health and idle-watch tasks
     await asyncio.sleep(0)
     await app.cleanup()  # cancels them, closes local, health, then the session
+
+
+def _run_main(tmp_path, monkeypatch, cfg=None):
+    cfg = cfg or _files_cfg(tmp_path)
+    monkeypatch.setattr(entry, "load_config", lambda: cfg)
+    ran = {}
+    monkeypatch.setattr(entry.web, "run_app", lambda app, **k: ran.update(app=app, **k))
+    assert entry.main([]) == 0
+    ran["app"].freeze()
+    return ran["app"]
+
+
+async def test_shutdown_stops_local_before_handler_wait(tmp_path, monkeypatch):
+    # aiohttp waits for running handlers (shutdown_timeout) between on_shutdown and the
+    # cleanup contexts; the local server must already be stopped by then.
+    closed = []
+    real_close = entry.LocalServer.close
+
+    async def spy_close(self):
+        closed.append(1)
+        await real_close(self)
+
+    monkeypatch.setattr(entry.LocalServer, "close", spy_close)
+    app = _run_main(tmp_path, monkeypatch)
+    await app.startup()
+    await asyncio.sleep(0)
+    await app.shutdown()
+    assert closed == [1]
+    await app.cleanup()  # idempotent: does not close again
+    assert closed == [1]
+
+
+async def test_startup_reaps_pidfile_orphan(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from test_router_local import FAKE, fake_pids, free_port, wait_healthy
+    cfg = _files_cfg(tmp_path)
+    port = free_port()
+    cmd = [sys.executable, FAKE, "--port", str(port)]
+    orphan = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        wait_healthy(f"http://127.0.0.1:{port}")
+        cfg.log_dir.mkdir(parents=True, exist_ok=True)
+        (cfg.log_dir / "local-server.pid").write_text(f"{orphan.pid}\n{' '.join(cmd)}\n")
+        app = _run_main(tmp_path, monkeypatch, cfg)
+        await app.startup()
+        try:
+            assert orphan.wait(5) is not None
+            assert fake_pids(port) == []
+            assert not (cfg.log_dir / "local-server.pid").exists()
+        finally:
+            await app.shutdown()
+            await app.cleanup()
+    finally:
+        if orphan.poll() is None:
+            orphan.kill(); orphan.wait()

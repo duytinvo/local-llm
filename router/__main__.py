@@ -17,6 +17,9 @@ from router.local_server import LocalServer
 from router.presets import MacPreset, build_args, load_preset
 
 log = logging.getLogger("router")
+# How long aiohttp waits for running requests on shutdown; keep well under the
+# launchd ExitTimeOut (scripts/router_service.py).
+SHUTDOWN_TIMEOUT_S = 5
 
 
 def check_files(p: MacPreset, cfg: RouterConfig) -> MacPreset:
@@ -66,10 +69,16 @@ def main(argv: list[str] | None = None) -> int:
 
     app = make_app(cfg, key, health, local)
 
-    async def background(app: web.Application) -> AsyncIterator[None]:
-        tasks = [asyncio.create_task(health.run(), name="remote-health"),
-                 asyncio.create_task(local.idle_watch(), name="local-idle-watch")]
-        yield
+    tasks: list[asyncio.Task] = []
+    stopped = [False]
+
+    async def stop_backends(app: web.Application) -> None:
+        # Idempotent; runs from on_shutdown, i.e. before aiohttp waits (shutdown_timeout)
+        # for running handlers, so llama-server (in its own session) is never orphaned
+        # by launchd's SIGKILL. Cleanup calls it again as a fallback.
+        if stopped[0]:
+            return
+        stopped[0] = True
         for t in tasks:
             t.cancel()
         for t in tasks:
@@ -77,13 +86,21 @@ def main(argv: list[str] | None = None) -> int:
                 await t
         await local.close()
         await health.close()
+
+    async def background(app: web.Application) -> AsyncIterator[None]:
+        await local.reap_orphan()  # a llama-server left by a router that was killed
+        tasks.extend([asyncio.create_task(health.run(), name="remote-health"),
+                      asyncio.create_task(local.idle_watch(), name="local-idle-watch")])
+        yield
+        await stop_backends(app)
         # make_app's own cleanup (registered earlier) then closes the upstream session.
 
     app.cleanup_ctx.append(background)
+    app.on_shutdown.append(stop_backends)
     log.info("router listening on 127.0.0.1:%d (remote=%s, local preset=%s, port %d)",
              cfg.router_port, cfg.remote_url or "-", cfg.local_preset, cfg.local_port)
     web.run_app(app, host="127.0.0.1", port=cfg.router_port, print=None,
-                access_log=None, **SERVER_KWARGS)
+                access_log=None, shutdown_timeout=SHUTDOWN_TIMEOUT_S, **SERVER_KWARGS)
     return 0
 
 

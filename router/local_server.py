@@ -183,7 +183,7 @@ class LocalServer:
                 cmd = self.cmd_factory()
             except Exception as e:
                 raise LocalServerError(str(e)) from e
-            await self._reap_orphan()
+            await self.reap_orphan()
             if await self._port_answers():
                 raise LocalServerError(f"port {self.port} already in use by another process")
 
@@ -284,8 +284,11 @@ class LocalServer:
                 _killpg(proc.pid, signal.SIGKILL)
                 await proc.wait()
 
-    async def _reap_orphan(self) -> None:
-        """Stop our own llama-server left behind by a previous router (pidfile)."""
+    async def reap_orphan(self) -> None:
+        """Stop our own llama-server left behind by a previous router (pidfile).
+
+        Called at router startup and before each start; a no-op without a pidfile or
+        when the pid no longer runs the recorded command."""
         try:
             pid_s, cmd = self.pid_path.read_text().split("\n", 1)
             pid, cmd = int(pid_s), cmd.strip()

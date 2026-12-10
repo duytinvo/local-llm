@@ -31,6 +31,9 @@ def plist_bytes(root: Path, python: Path, log_dir: Path) -> bytes:
         "WorkingDirectory": str(root),
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
+        # SIGTERM -> SIGKILL grace (default 20 s): the router needs up to
+        # shutdown_timeout (5 s) + llama-server's stop grace (15 s) to exit cleanly.
+        "ExitTimeOut": 40,
         "StandardOutPath": log,
         "StandardErrorPath": log,
     })
