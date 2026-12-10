@@ -47,12 +47,18 @@ class RemoteHealth:
         on_up: Callable[[], Awaitable[None]] | None = None,
         probe: Callable[[], Awaitable[bool]] | None = None,
         clock: Callable[[], float] = default_clock,
+        up_confirm: int = 1,
     ) -> None:
+        """on_up runs once the remote has answered up_confirm probes in a row (routing
+        switches to it at the first). Down listeners (add_down_listener) run, in the
+        event loop, when the state becomes "down"."""
         self.base_url = base_url.rstrip("/")
         self.interval_s = interval_s
         self.fails_down = fails_down
         self.timeout_s = timeout_s
         self.on_up = on_up
+        self.up_confirm = max(1, up_confirm)
+        self._down_listeners: list[Callable[[], None]] = []
         self._probe = probe or self._default_probe
         self._clock = clock
         self.state: State = "disabled" if not base_url else "unknown"
@@ -60,6 +66,7 @@ class RemoteHealth:
         self.last_ok: float | None = None
         self._last_check_mono: float | None = None
         self._fails = 0
+        self._oks = 0  # successful probes in a row
         self._session: aiohttp.ClientSession | None = None
         self._inflight: asyncio.Task | None = None
         self._bg: set[asyncio.Task] = set()
@@ -73,6 +80,9 @@ class RemoteHealth:
                 return resp.status == 200
         except Exception:
             return False
+
+    def add_down_listener(self, fn: Callable[[], None]) -> None:
+        self._down_listeners.append(fn)
 
     def _stale(self) -> bool:
         """True after a long gap since the last check (e.g. the Mac slept)."""
@@ -92,12 +102,20 @@ class RemoteHealth:
         self.state, self._fails = next_state(prev, ok, fails, self.fails_down)
         self._last_check_mono = self._clock()
         self.last_check = time.time()
+        self._oks = self._oks + 1 if ok else 0
         if ok:
             self.last_ok = self.last_check
         if self.state != prev:
             log.info("remote %s: %s -> %s%s", self.base_url, prev, self.state,
                      " (stale re-check)" if stale else "")
-        if self.state == "up" and prev != "up" and self.on_up is not None:
+        if self.state == "down" and prev != "down":
+            for fn in list(self._down_listeners):
+                try:
+                    fn()
+                except Exception:
+                    log.exception("down listener failed")
+        # Not at the first success: a flapping remote must not unload the local model.
+        if self._oks == self.up_confirm and self.on_up is not None:
             task = asyncio.create_task(self._run_on_up())
             self._bg.add(task)
             task.add_done_callback(self._bg.discard)

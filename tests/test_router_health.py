@@ -44,6 +44,31 @@ async def test_on_up_called_once_on_transition():
     assert ups == [1]
 
 
+async def test_on_up_waits_for_up_confirm_probes():
+    # A flapping remote (one good probe between failures) must not stop the local server.
+    ups = []
+
+    async def on_up():
+        ups.append(1)
+
+    h, _, _ = make([False, False, True, False, False, True, True, True, True],
+                   on_up=on_up, up_confirm=3)
+    states = [await h.check() for _ in range(9)]
+    await asyncio.sleep(0); await asyncio.sleep(0)
+    assert states == ["unknown", "down", "up", "up", "down", "up", "up", "up", "up"]
+    assert ups == [1]  # after the 3rd success in a row (probe 8), once
+
+
+async def test_down_listeners_run_on_transition_to_down():
+    downs = []
+    h, _, _ = make([True, False, False, False, True, False, False])
+    h.add_down_listener(lambda: downs.append(h.state))
+    h.add_down_listener(lambda: 1 / 0)  # a failing listener doesn't stop the others
+    states = [await h.check() for _ in range(7)]
+    assert states == ["up", "up", "down", "down", "up", "up", "down"]
+    assert downs == ["down", "down"]
+
+
 async def test_on_up_exception_is_logged_not_raised():
     async def on_up():
         raise RuntimeError("boom")

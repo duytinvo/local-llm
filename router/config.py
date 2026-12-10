@@ -23,6 +23,11 @@ class RouterConfig:
     presets_file: Path
     llama_server: Path
     log_dir: Path
+    # Successful probes in a row before the remote is trusted enough to stop the local
+    # server (routing switches back at the first).
+    health_up_confirm: int = 3
+    # How long stopping the local server waits for its running requests.
+    local_drain_timeout_s: float = 600.0
 
 
 def _read(path: Path) -> dict[str, str]:
@@ -52,7 +57,7 @@ def load_config(
 ) -> RouterConfig:
     keys = ("ROUTER_PORT", "REMOTE_URL", "LOCAL_PORT", "LOCAL_PRESET", "IDLE_TIMEOUT_S",
             "HEALTH_INTERVAL_S", "HEALTH_FAILS_DOWN", "LOCAL_READY_TIMEOUT_S",
-            "LLAMA_SERVER", "LLM_KEY_FILE", "PRESETS_FILE", "LOG_DIR")
+            "HEALTH_UP_CONFIRM", "LOCAL_DRAIN_TIMEOUT_S", "LLAMA_SERVER", "LLM_KEY_FILE", "PRESETS_FILE", "LOG_DIR")
     env = {**_read(env_file), **_read(local_file)}
     env.update({k: environ[k] for k in keys if k in environ})
     return RouterConfig(
@@ -69,4 +74,6 @@ def load_config(
         llama_server=Path(env["LLAMA_SERVER"]) if env.get("LLAMA_SERVER")
         else ROOT / "llama.cpp/build/bin/llama-server",
         log_dir=Path(env["LOG_DIR"]) if env.get("LOG_DIR") else ROOT / "logs",
+        health_up_confirm=_num(env, "HEALTH_UP_CONFIRM", "3", int),
+        local_drain_timeout_s=_num(env, "LOCAL_DRAIN_TIMEOUT_S", "600", float),
     )

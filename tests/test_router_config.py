@@ -93,6 +93,13 @@ def test_config_missing_files_gives_defaults(tmp_path):
     c = load_config(tmp_path / "none", tmp_path / "none2", {})
     assert c.remote_url == "" and c.health_interval_s == 5 and c.local_ready_timeout_s == 180
     assert c.local_preset == "max"  # same as config/router.env
+    assert c.health_up_confirm == 3 and c.local_drain_timeout_s == 600
+
+
+def test_committed_router_env_matches_code_defaults(tmp_path):
+    committed = load_config(local_file=tmp_path / "none", environ={})
+    defaults = load_config(tmp_path / "none", tmp_path / "none2", {})
+    assert committed == defaults
 
 
 def test_committed_files_load(tmp_path):

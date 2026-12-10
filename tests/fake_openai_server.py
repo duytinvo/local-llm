@@ -9,6 +9,8 @@ Knobs live in the mutable dict app["cfg"] (tests may change them while the serve
   chunks, delay      number of SSE data events and the pause before each
   drop_after         close the connection after this many events (no [DONE])
   gate               asyncio.Event | None: after the first event, wait for it to be set
+  hold               asyncio.Event | None: before answering anything, wait for it to be set
+                     (a backend that has gone silent)
 A request header "X-Fake-Status: <code>" makes any endpoint answer <code> with a JSON
 OpenAI-style error body. app["hits"] is a list with one entry per request received
 (its length is the request count).
@@ -35,7 +37,8 @@ def _echo(request: web.Request, body: bytes) -> dict[str, str]:
 def make_fake_app(chunks: int = 5, delay: float = 0.05,
                   drop_after: int | None = None) -> web.Application:
     app = web.Application(client_max_size=512 * 1024 * 1024)
-    cfg = {"chunks": chunks, "delay": delay, "drop_after": drop_after, "gate": None}
+    cfg = {"chunks": chunks, "delay": delay, "drop_after": drop_after, "gate": None,
+           "hold": None}
     hits: list[str] = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # plain string keys are part of the interface
@@ -46,6 +49,8 @@ def make_fake_app(chunks: int = 5, delay: float = 0.05,
     async def common(request: web.Request, handler):
         hits.append(f"{request.method} {request.path_qs}")
         body = await request.read()
+        if cfg["hold"] is not None:
+            await cfg["hold"].wait()
         fake = request.headers.get("X-Fake-Status")
         if fake:
             code = int(fake)

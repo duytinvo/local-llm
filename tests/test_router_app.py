@@ -89,8 +89,9 @@ async def router(aiohttp_client, aiohttp_server):
     r.client = await aiohttp_client(make_app(r.cfg, KEY, r.health, r.local))
     yield r
     for app in (r.remote_app, r.local_app):
-        if app["cfg"]["gate"] is not None:
-            app["cfg"]["gate"].set()
+        for k in ("gate", "hold"):
+            if app["cfg"][k] is not None:
+                app["cfg"][k].set()
     await r.health.close()
 
 
@@ -189,11 +190,50 @@ async def test_midstream_drop_not_retried(router):
         events = await asyncio.wait_for(read_events(resp), timeout=5)
     except aiohttp.ClientPayloadError:
         events = None  # connection closed mid-body: the client sees an error
-    if events is not None:  # or the stream ended early, without [DONE]
-        assert "[DONE]" not in events and len(events) <= 2
+    assert events is None  # an error, not a stream that looks complete
     assert len(router.remote_app["hits"]) == 1
     assert len(router.local_app["hits"]) == 0
     assert router.local.ready_calls == 0
+
+
+async def test_silent_remote_before_headers_502_when_it_goes_down(router):
+    # The remote vanished without a reset: nothing comes back, ever. Once the health
+    # monitor marks it down, the waiting request gets a 502 instead of hanging.
+    router.remote_app["cfg"]["hold"] = asyncio.Event()
+    req = asyncio.create_task(router.client.get("/v1/models", headers=AUTH))
+    await asyncio.sleep(0.2)
+    assert not req.done()
+    await router.set_remote(False)
+    resp = await asyncio.wait_for(req, 5)
+    assert resp.status == 502 and resp.headers["X-Router-Backend"] == "remote"
+    body = await resp.json()
+    assert body["error"]["code"] == "upstream_unreachable"
+    assert "went down" in body["error"]["message"]
+
+
+async def test_silent_remote_mid_stream_cut_off_when_it_goes_down(router):
+    router.remote_app["cfg"]["gate"] = asyncio.Event()  # stalls after the first event
+    resp = await asyncio.wait_for(
+        router.client.post("/v1/chat/completions", json=STREAM_BODY, headers=AUTH), 5)
+    first = await asyncio.wait_for(read_events(resp, limit=1), 5)
+    assert len(first) == 1
+    await router.set_remote(False)
+    with pytest.raises(aiohttp.ClientPayloadError):
+        await asyncio.wait_for(read_events(resp), 5)
+
+
+async def test_remote_going_down_leaves_local_requests_alone(router):
+    await router.set_remote(False)
+    gate = router.local_app["cfg"]["gate"] = asyncio.Event()
+    resp = await asyncio.wait_for(
+        router.client.post("/v1/chat/completions", json=STREAM_BODY, headers=AUTH), 5)
+    assert resp.headers["X-Router-Backend"] == "local"
+    await asyncio.wait_for(read_events(resp, limit=1), 5)
+    await router.set_remote(True)
+    await router.set_remote(False)  # another up -> down while the local stream runs
+    gate.set()
+    events = await asyncio.wait_for(read_events(resp), 5)
+    assert events[-1] == "[DONE]"
 
 
 async def test_connect_error_502(router):
@@ -455,3 +495,24 @@ async def test_status_shows_missing_local_files(router, aiohttp_client, tmp_path
     s = await (await client.get("/router/status")).json()
     assert s["local"]["problem"] is None
     assert s["problem"] is None
+
+
+def test_main_wires_flapping_protection(tmp_path, monkeypatch):
+    made = {}
+
+    class SpyHealth(RemoteHealth):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made["health"] = self
+
+    monkeypatch.setattr(entry, "RemoteHealth", SpyHealth)
+    cfg = RouterConfig(**{**_files_cfg(tmp_path).__dict__, "health_up_confirm": 4,
+                          "local_drain_timeout_s": 7.0})
+    app = _run_main(tmp_path, monkeypatch, cfg)
+    h = made["health"]
+    assert h.up_confirm == 4
+    local = h.on_up.__self__  # the bound LocalServer.request_stop
+    assert local.drain_timeout_s == 7.0
+    assert local.cancel_stop in h._down_listeners
+    assert len(h._down_listeners) == 2  # and the app's abort of in-flight remote requests
+    assert app is not None
