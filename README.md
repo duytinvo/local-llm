@@ -243,8 +243,9 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
   skips preparing Strata while the local engine is running (two engines don't fit in
   memory) and lists it as a to-do.
 - **Engine comparison:** Strata, llama.cpp and Ollama (GGUF and MLX) were benchmarked back to
-  back on the M5 Max (`long` preset, thinking off, `run=ollama-comparison`). The numbers are
-  in [`docs/benchmarks.md`](docs/benchmarks.md), under the `MacBook-Pro.local` summary.
+  back on the M5 Max (`long` preset, thinking off, `run=ollama-comparison`). See
+  [Engine comparison](#engine-comparison) below, and [`docs/benchmarks.md`](docs/benchmarks.md)
+  for every run.
 - **Ollama for the bench** (not a router engine). Setup notes from the comparison:
   - **Model file:** Ollama rejects our split GGUF ("has 1 shards, expected 2"). Merge it once
     with `llama.cpp/build/bin/llama-gguf-split --merge <first part> <out>.gguf`. Build that
@@ -302,6 +303,38 @@ echo 'REMOTE_URL=https://<linux-host>.<tailnet>.ts.net' > config/router.local.en
     router and its engine, and keeps it from starting at login. `install` turns it back on.
   - **Don't kill the Strata process directly.** The router counts an engine exit it didn't
     ask for as a Strata failure and switches to llama-server until the router restarts.
+
+## Engine comparison
+
+Decode tok/s, greedy, thinking off, 512 max tokens, median of 3. The last column is the time
+to first token on the ~97K-token document. The figures are copied from the measured rows in
+`bench/results/results.jsonl`; see [`docs/benchmarks.md`](docs/benchmarks.md) for every run.
+
+**RTX 3090 (`aiml`), `max` preset (192K context), UD-IQ4_XS on both engines.** Strata v0.2.29
+(3f72fa282, MTP spec 3 / min-p 0.35) vs tuned llama.cpp f7c9e791e. Source:
+`bench/results/strata-192k-summary.md`.
+
+| engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
+|---|---|---|---|---|---|---|
+| Strata `max` | 275.5 | 203.9 | 428.7 | 274.8 | 253.1 | 23.7 s |
+| llama.cpp `max` | 123.2 | 91.7 | 197.8 | 127.1 | 120.1 | 64.9 s |
+
+**MacBook M5 Max (64 GB), `long` preset (128K context), 2026-12-10, back to back, one engine
+loaded at a time** (`run=ollama-comparison`). Strata, llama.cpp and Ollama GGUF run our
+UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like. There is no
+Ollama data for the 3090.
+
+| engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
+|---|---|---|---|---|---|---|
+| Strata 0.1.77 (vision on) | 99.8 | 99.8 | 149.0 | 111.1 | 94.1 | 40.2 s |
+| Ollama 0.40.21 MLX (NVFP4) | 110.0 | 80.1 | 126.3 | 123.6 | 108.9 | 81.0 s |
+| Ollama 0.40.21 GGUF | 87.0 | 86.5 | — | 83.2 | 66.3 | 65.6 s |
+| llama.cpp 9aeaa889c | 95.5 | 84.6 | 142.6 | 91.9 | 80.7 | 87.4 s |
+
+- Ollama GGUF's tool call shows no decode rate. Ollama sends the whole call in one chunk, so
+  there is nothing to time between tokens.
+- Single runs vary by about ±10%. Strata on the Mac measured faster earlier the same day with
+  vision off: 110.8 / 107.9 / 179.1 / 127.9 / 120.4, and 30.0 s.
 
 ## Benchmark any endpoint
 
