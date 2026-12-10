@@ -53,10 +53,17 @@ LLAMA_SERVER="llama.cpp/build/bin/llama-server" scripts/check_flags.sh
 say "step 4: API key in $KEY_DIR"
 mkdir -p "$KEY_DIR"
 chmod 700 "$KEY_DIR"
-if [ ! -f "$KEY_DIR/key" ]; then
-  # umask 077 so the file is created 0600; never world-readable.
-  ( umask 077; "$PY" -c 'import secrets;print(secrets.token_urlsafe(32))' > "$KEY_DIR/key" )
-  chmod 600 "$KEY_DIR/key"
+if [ ! -s "$KEY_DIR/key" ]; then
+  # Generate into a temp file (umask 077 => 0600 from creation), then move into place,
+  # so a failed generation never leaves an empty key behind.
+  KEY_TMP="$KEY_DIR/key.tmp.$$"
+  if ! ( umask 077; "$PY" -c 'import secrets;print(secrets.token_urlsafe(32))' > "$KEY_TMP" ); then
+    rm -f "$KEY_TMP"
+    echo "[setup] ERROR: key generation failed" >&2
+    exit 1
+  fi
+  chmod 600 "$KEY_TMP"
+  mv -f "$KEY_TMP" "$KEY_DIR/key"
   say "generated a new key. Copy it to the Linux box before running its setup.sh:"
   echo "  scp ~/.config/local-llm/key <linux-host>:.config/local-llm/key"
   todo "copy the API key to the Linux box (scp line above)"
@@ -68,8 +75,12 @@ say "step 5: model shards"
 mkdir -p "$MODEL_DIR"
 for f in models/Qwen4-35B-A3B-UD-IQ4_XS-0000?-of-00002.gguf; do
   [ -e "$f" ] || continue
+  if [ -e "$MODEL_DIR/$(basename "$f")" ]; then
+    say "skipping $f: $MODEL_DIR/$(basename "$f") already exists (not overwriting)"
+    continue
+  fi
   say "moving $f -> $MODEL_DIR/"
-  mv "$f" "$MODEL_DIR/"
+  mv -n "$f" "$MODEL_DIR/"
 done
 if ! scripts/download.sh --quant "$QUANT" --verify-only; then
   say "model verification failed or incomplete (not fatal)"

@@ -21,3 +21,10 @@ def test_setup_never_runs_sudo():
     for line in SETUP.read_text().splitlines():
         s = line.strip()
         assert not s.startswith("sudo "), line
+
+
+def test_setup_key_and_models_are_safe():
+    text = SETUP.read_text()
+    assert 'mv -n "$f"' in text
+    assert '[ ! -s "$KEY_DIR/key" ]' in text
+    assert "key.tmp" in text
