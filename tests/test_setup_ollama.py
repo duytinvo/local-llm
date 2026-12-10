@@ -1,6 +1,7 @@
 """setup_ollama.sh: pinned user-space install and merged GGUF. Stubs only, no network."""
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,6 +16,8 @@ pytestmark = pytest.mark.skipif(sys.platform == "darwin", reason="bash 5 / Linux
 
 @pytest.fixture
 def env(tmp_path):
+    if shutil.which("zstd") is None:
+        pytest.skip("zstd not installed")
     src = tmp_path / "src"
     (src / "bin").mkdir(parents=True)
     ollama = src / "bin" / "ollama"
@@ -98,3 +101,13 @@ def test_truncated_merged_file_is_rebuilt(env):
 def test_no_sudo():
     import re
     assert not re.search(r"\bsudo\b", SH.read_text().replace("No sudo", ""))
+
+
+def test_refuses_nonempty_dir_without_binary(env):
+    d = env["tmp"] / "ollama-0.0.fake"
+    d.mkdir()
+    (d / "precious.txt").write_text("keep")
+    r = run(env)
+    assert r.returncode == 2
+    assert (d / "precious.txt").read_text() == "keep"
+    assert not (d / "bin").exists()

@@ -48,7 +48,12 @@ else
   mkdir "$work/unpack"
   "${untar[@]}" "$work/$ARCHIVE" -C "$work/unpack"
   [[ -x "$work/unpack/bin/ollama" ]] || die "archive has no bin/ollama"
-  rm -rf "$DIR"
+  # Never delete a directory this script did not create: an empty one is fine, anything else is not.
+  if [[ -e "$DIR" ]]; then
+    [[ -d "$DIR" && -z "$(ls -A "$DIR")" ]] \
+      || die "$DIR exists and has no bin/ollama; refusing to overwrite it (move it away)" 2
+    rmdir "$DIR"
+  fi
   mv "$work/unpack" "$DIR"
 fi
 
