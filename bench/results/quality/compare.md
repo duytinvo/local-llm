@@ -20,24 +20,29 @@
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 A KV cache is a memory optimization technique used during LLM text generation. When a model generates tokens autoregressively, it computes key and value vectors from the attention mechanism for every token in the sequence. Without caching, the model would recompute these vectors from scratch for each new token—a massive waste. The KV cache stores previously computed key and value tensors so they only need to be calculated once, and each new token only requires computing its own K and V vectors and attending to the cached ones.
 
 This matters enormously because generation speed becomes memory-bandwidth-bound rather than compute-bound. The tradeoff is significant memory consumption: for large models with long contexts, the KV cache can consume many gigabytes of VRAM, often rivaling or exceeding the model weights themselves. This is why techniques like grouped-query attention, multi-query attention, and quantized KV caches exist—to reduce this memory footprint while preserving generation quality.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 A KV cache is a memory optimization technique used during LLM inference. When a model generates text token by token, it performs self-attention across all previous tokens. Without a cache, it would recompute the key and value projections for every token at each step. The KV cache stores these key and value tensors from prior tokens so they only need to be computed once.
 
 This matters enormously for two reasons. First, it dramatically reduces computation—generation time drops from quadratic to roughly linear per new token. Second, it makes streaming inference practical, since each new token only requires a single forward pass through the model.
 
 The tradeoff is memory. The cache grows with sequence length and batch size, often consuming more GPU memory than the model weights themselves. This is why context window limits exist and why techniques like grouped-query attention, quantized KV caches, and sliding-window attention have been developed—to shrink the cache footprint without sacrificing quality.
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 ## KV Cache in LLM Inference
 
 During autoregressive generation, a transformer model processes one token at a time. At each layer, every token produces a **key** and **value** vector through attention projections. Without a cache, the model would recompute keys and values for *all* previous tokens at every new step — an enormous waste.
@@ -45,6 +50,7 @@ During autoregressive generation, a transformer model processes one token at a t
 The **KV cache** stores these previously computed key and value tensors so each new token only needs to compute its own, then attend against the full cached history. This reduces per-step complexity from quadratic to linear with respect to sequence length.
 
 **Why it matters:** The KV cache is the primary memory bottleneck during inference. Its size scales with batch size, sequence length, number of layers, and attention heads — often rivaling or exceeding the model weights themselves in GPU memory. This drives techniques like multi-query attention, grouped-query attention, quantized KV caches, and paging systems (e.g., vLLM's PagedAttention) that aim to reduce memory footprint and improve throughput.
+~~~~
 
 ---
 
@@ -54,6 +60,7 @@ The **KV cache** stores these previously computed key and value tensors so each 
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 # 3-Bit vs. 4-Bit Weight Quantization in LLMs
 
 ## The Core Tradeoff
@@ -137,11 +144,13 @@ A key insight from the literature (e.g., Dettmers et al., the LLM.int8() and QLo
 | **Lost** | — | Significant quality degradation, worse outlier handling, weaker reasoning, less ecosystem support |
 
 The consensus in 2024–2025: **4-bit is the practical minimum for production quality; 3-bit is a compromise best reserved
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 # 3-Bit vs. 4-Bit Weight Quantization in LLMs
 
 ## The Core Tradeoff
@@ -203,11 +212,13 @@ Research (notably from Dettmers et al. and the LLM.int8()/QLoRA work) has shown 
 ## The Bottom Line
 
 **4-bit is the practical sweet spot** for most LLM deployments. It offers dramatic memory savings over FP16 (4× reduction) while preserving the vast majority of model capability
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 # 3-Bit vs. 4-Bit Weight Quantization in LLMs
 
 ## The Core Tradeoff
@@ -284,6 +295,7 @@ Methods like **AQLM** and **SpQR** exploit this, achieving effective ~3.5-bit av
 |-----------|-------|-------|
 | Memory (70B model) | ~35 GB | ~26 GB |
 |
+~~~~
 
 ---
 
@@ -293,6 +305,7 @@ Methods like **AQLM** and **SpQR** exploit this, achieving effective ~3.5-bit av
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 # The Glass Epistle
 
 Maren found it wedged between two rocks on the north shoal at low tide—a green bottle, its cork sealed with beeswax, salt-crusted but intact. Inside, a single page folded into quarters, the ink bloomed blue-green but legible.
@@ -306,11 +319,13 @@ That night, alone in the lamp room while the beam swept its slow arc across blac
 She wrote her own note then—smaller paper, a strip torn from the logbook. *I read you, Cato. The light is still here. The light is still here.*
 
 She corked it, wrapped it in wax, and dropped it into the sea with the careful precision of someone throwing a message back into the dark, trusting that the water would carry it somewhere, somewhere a person might be.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 # The Glass Epistle
 
 Maren found it wedged between two rocks at the base of the cliff, its neck crusted with barnacles, the cork dark with age. She held it to the last of the afternoon light and saw nothing inside—no paper, no scroll. Just empty glass.
@@ -328,11 +343,13 @@ Maren read it twice, then wrote the date in her logbook and nothing else. She wa
 On Thursday, a trawler appeared on the horizon where none was expected. Its captain waved. Maren waved back.
 
 She never mentioned the bottle. Some messages weren't meant to be explained—only believed.
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 # The Signal
 
 Maren found it caught in the rocks below the east gallery, half-buried in kelp—a green bottle with a cork so tightly sealed she had to break it with the edge of her knife.
@@ -352,6 +369,7 @@ She pulled the radio from its shelf, cranked the hand-crank until her arms shook
 The message had come to her too late to save whoever sent it.
 
 But not too late to answer.
+~~~~
 
 ---
 
@@ -361,6 +379,7 @@ But not too late to answer.
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 **Subject:** Rescheduling Our Meeting
 
 Hi [Colleague's Name],
@@ -379,11 +398,13 @@ Looking forward to connecting.
 
 Best regards,
 [Your Name]
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 **Subject:** Rescheduling Our Meeting
 
 Hi [Colleague's Name],
@@ -402,11 +423,13 @@ Looking forward to connecting soon.
 
 Best regards,
 [Your Name]
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 **Subject: Rescheduling Our Meeting**
 
 Hi [Colleague's Name],
@@ -425,6 +448,7 @@ Apologies for the inconvenience, and I look forward to connecting soon.
 
 Best regards,
 [Your Name]
+~~~~
 
 ---
 
@@ -434,6 +458,7 @@ Best regards,
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 # RecursionError in a Recursive Factorial Function
 
 ## The Problem
@@ -590,11 +615,13 @@ def factorial(n):
 ```
 
 > **Rule of thumb**: If a recursive function can be written as a simple loop, prefer the loop. Use recursion when the problem has a naturally recursive structure (tree traversal, divide-and-conquer, etc.).
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 # RecursionError in a Recursive Factorial Function
 
 ## The Problem
@@ -722,11 +749,13 @@ sys.setrecursionlimit(10000)  # ⚠️ Can cause segfaults if too high
 3. **Prefer iteration** for simple recursions like factorial — it's more memory-efficient
 4. **Use `math.factorial(n)`** in production — it's implemented in C and handles edge cases
 5. **Never rely on `setrecursionlimit()`** as a fix — it can crash the interpreter with a stack overflow
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 # RecursionError in a Recursive Factorial Function
 
 ## The Problem
@@ -840,6 +869,7 @@ math.factorial(5)  # 120
 ```
 
 > **Key Takeaway:** Every recursive function needs **two things** — a **base case** to stop, and a **recursive call that progresses toward it**. Missing either one causes infinite recursion.
+~~~~
 
 ---
 
@@ -849,19 +879,25 @@ math.factorial(5)  # 120
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 Two young lovers from feuding families in Verona, Italy—Romeo Montague and Juliet Capulet—secretly marry with the help of Friar Laurence, hoping their union will reconcile the ancient grudge between their houses. When Romeo kills Juliet's cousin Tybalt in a street brawl, he is banished from Verona, and Juliet, pressured by her parents to marry Count Paris, takes a potion from the Friar to fake her own death so she can escape to reunite with Romeo. Believing Juliet truly dead, Romeo returns and poisons himself at her tomb; Juliet awakens moments later, finds Romeo dead, and stabs herself with his dagger, and their tragic deaths finally shames both families into ending their feud.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 Two young lovers from feuding families in Verona, Italy—Romeo Montague and Juliet Capulet—secretly marry with the help of Friar Laurence, hoping their union will reconcile the ancient hatred between their houses. When Romeo kills Juliet's cousin Tybalt in a street brawl over Mercutio's death, he is banished from Verona, and Juliet, pressured by her parents to marry Count Paris, desperately seeks the Friar's help to avoid the bigamy. A tragic series of misdelivered messages and hasty plans leads both Romeo and Juliet to believe the other is dead, prompting them to take their own lives in each other's tomb, a sacrifice that finally shames their families into ending the feud.
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 Two young lovers from feuding noble families in Verona—Romeo Montague and Juliet Capulet—secretly marry with the help of Friar Laurence, hoping their union will end the ancient hatred between their houses. When Romeo kills Juliet's cousin Tybalt in a street brawl and is banished from the city, Juliet faces a forced marriage to Count Paris and takes a potion from the Friar to fake her own death in a plan to reunite with Romeo. Devastated by news of Juliet's apparent death, Romeo returns and poisons himself beside her tomb; Juliet awakens moments later, finds Romeo dead, and kills herself with his dagger, prompting the warring families to finally reconcile over their children's bodies.
+~~~~
 
 ---
 
@@ -871,6 +907,7 @@ Two young lovers from feuding noble families in Verona—Romeo Montague and Juli
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 # Monolith First, With Eyes Open
 
 ## The Case for Starting with a Monolith
@@ -925,11 +962,13 @@ The teams that struggle are the ones who either:
 - Build a tangled monolith with no boundaries and can never extract
 
 Start clean. Split when forced.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 # Monolith First, With a Plan
 
 **For a small team building a new product, start with a monolith.** Here's why, along with the nuances:
@@ -963,11 +1002,13 @@ Start clean. Split when forced.
 The worst outcome is a small team building microservices "for future flexibility" they never use — paying the distributed-systems tax without reaping the benefits. Conversely, a completely unstructured monolith that becomes impossible to decompose later is also a failure mode.
 
 **Bottom line:** Optimize for shipping and learning now. Architecture should serve the team you have, not the team you imagine becoming.
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 # Monolith First, With a Plan
 
 ## The Case for Starting with a Monolith
@@ -1002,6 +1043,7 @@ The worst outcome is a small team building microservices "for future flexibility
 This gives you monolith velocity today with a credible migration path tomorrow. The failure mode to avoid is the opposite: a "distributed monolith" where a small team runs five services that must all deploy together, share a database, and can't be understood independently — paying all the cost of microservices with none of the benefits.
 
 **Rule of thumb:** If you can't name the specific problem a service boundary solves *right now*, don't draw it.
+~~~~
 
 ---
 
@@ -1011,6 +1053,7 @@ This gives you monolith velocity today with a credible migration path tomorrow. 
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 # Top 3 Customers by Total Order Value
 
 ## SQL Query
@@ -1053,11 +1096,13 @@ LIMIT 3;
 
 - **`INNER JOIN`** excludes customers with **zero orders**. If you want to include them (with a total of 0), use a `LEFT JOIN` and wrap the sum in `COALESCE(SUM(o.amount), 0)`.
 - **Ties**: If multiple customers share the same total at the 3rd position, `LIMIT 3` picks arbitrarily. Use `RANK()` or `DENSE_RANK()` window functions for deterministic tie handling.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 # Top 3 Customers by Total Order Value
 
 ## SQL Query
@@ -1093,11 +1138,13 @@ LIMIT 3;
 - **INNER JOIN** is used, so customers with **no orders** won't appear. If you want to include them (with a total of 0), use a `LEFT JOIN` and wrap the sum in `COALESCE(SUM(o.amount), 0)`.
 - The `GROUP BY` ensures each customer appears once with their aggregated total.
 - `LIMIT 3` restricts the output to the top 3 results (syntax may vary — use `TOP 3` in SQL Server or `FETCH FIRST 3 ROWS ONLY` in standard SQL/Oracle).
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 # Top 3 Customers by Total Order Value
 
 ## SQL Query
@@ -1141,6 +1188,7 @@ LIMIT 3;
 - **`INNER JOIN`** is used, so customers with **zero orders** won't appear. If you want to include them, use a `LEFT JOIN` and handle `NULL` with `COALESCE(SUM(o.amount), 0)`.
 - **`LIMIT 3`** works in MySQL/PostgreSQL. For **SQL Server**, use `SELECT TOP 3 ...` instead.
 - If there are **ties** at the 3rd position, `LIMIT 3` picks arbitrarily. Use `RANK()` or `DENSE_RANK()` window functions for deterministic tie handling.
+~~~~
 
 ---
 
@@ -1150,6 +1198,7 @@ LIMIT 3;
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 ## Solving the Bat and Ball Problem
 
 **Let me define the variables:**
@@ -1184,11 +1233,13 @@ LIMIT 3;
 **The ball costs $0.05 (5 cents).**
 
 > Note: Most people intuitively answer $0.10, but that would make the bat $1.10 — a difference of $1.00, not $1.00 *more*... wait, that actually gives $1.10 + $0.10 = $1.20 total, which doesn't match. The algebra settles it cleanly.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 ## Solving the Bat and Ball Problem
 
 **Let me define the variables:**
@@ -1220,11 +1271,13 @@ $$x + (x + 1.00) = 1.10$$
 - Total = $0.05 + $1.05 = $1.10 ✓
 
 > **Note:** Most people intuitively answer $0.10, but that would make the bat $1.10, and the total would be $1.20 — not $1.10. This is a classic example of how fast, intuitive thinking (System 1) can lead to the wrong answer, while deliberate reasoning (System 2) gets it right.
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 # The Bat and Ball Problem
 
 Let me define the ball's cost as **x**.
@@ -1252,6 +1305,7 @@ $$x = 0.05$$
 **Verification:** The ball is $0.05, the bat is $1.05. Together: $0.05 + $1.05 = $1.10 ✓. The bat costs $1.00 more than the ball: $1.05 − $0.05 = $1.00 ✓.
 
 > Note: The intuitive (but wrong) answer is $0.10 — if the ball were 10 cents, the bat would be $1.10, making the total $1.20, not $1.10.
+~~~~
 
 ---
 
@@ -1261,28 +1315,34 @@ $$x = 0.05$$
 
 **llama.cpp-UD-IQ4_XS**
 
+~~~~
 Dark water folds the moon in silver folds,
 Each wave a breath the sleeping world exhales.
 The horizon swallows every story told—
 Then gives them back as salt against the sails.
+~~~~
 
 ---
 
 **strata-UD-IQ4_XS**
 
+~~~~
 Moonlight fractures on the black, heaving deep,
 Each wave a breath the darkened waters take.
 Salt wind carries secrets none can keep—
 The shore dissolves and reassembles, awake.
+~~~~
 
 ---
 
 **strata-UD-IQ3_XXS**
 
+~~~~
 Moonlight stitches silver on the tide,
 each wave a breath the dark horizon keeps;
 salt wind carries whispers far and wide—
 the deep hums lullabies while the world asleeps.
+~~~~
 
 ---
 

@@ -35,6 +35,9 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
   - `presets.env` (Linux) and `presets.mac.env` are rewritten by the tuners.
   - `router.env`; `router.local.env` is git-ignored.
   - `client.<host>.env` holds the thinking-off field. It's git-ignored, so commit one with `git add -f`.
+- Strata evaluation (RTX 3090, separate engine):
+  - `scripts/`: `setup_strata.sh`, `serve_strata.sh`, `strata_eval.sh` (+ `strata_eval.py`), `strata_pack_check.py`.
+  - `bench/quality.py`, `config/strata.env`, `docs/strata-eval.md`. The `strata/` checkout is git-ignored.
 - `docs/superpowers/`
   - `specs/` and `plans/` are the source of truth for design decisions.
   - Read the relevant spec before changing behaviour, and update it when the design changes.
@@ -64,4 +67,9 @@ scripts/serve.sh fast --dry-run           # print the llama-server command for a
   - All work, Linux and Mac, goes on a feature branch (`feat/…`, `fix/…`, `docs/…`) and lands as a PR into `master`.
   - `feat/3090-baseline` and `feat/mac-router` are merged and deleted. Don't recreate them.
   - Remote: github.com/duytinvo/local-llm (private).
+- **Strata eval:**
+  - Run `scripts/strata_eval.sh`, never `strata_eval.py` directly. The `.sh` owns stopping and restoring `llm`.
+  - The eval takes `llm` (and the tailnet endpoint) offline while it runs.
+  - Strata uses `127.0.0.1:8081`, never 8080.
+  - Packs are gated by `models/strata/<quant>/.done`. The pack check's accepted differences come from the spec.
 - **Workflow:** superpowers skills. Brainstorm → spec → plan → subagent-driven implementation with spec and quality reviews.

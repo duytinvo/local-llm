@@ -109,6 +109,8 @@ if ((DRY_RUN)); then
   exit 0
 fi
 
+[[ -x "$PY" ]] || die "python not found: $PY (create .venv, see README)"
+
 # Refuse a port that is taken (e.g. a Strata server left over from an aborted run).
 if ! "$PY" -c 'import socket, sys
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -116,7 +118,6 @@ s.bind(("127.0.0.1", int(sys.argv[1])))' "$PORT" 2>/dev/null; then
   die "127.0.0.1:$PORT is already in use (a Strata server left running? stop it first)"
 fi
 
-[[ -x "$PY" ]] || die "python not found: $PY (create .venv, see README)"
 [[ -x "$BIN" ]] || die "Strata engine not found: $BIN (run scripts/setup_strata.sh)"
 [[ -x "$VISION_BIN" ]] || die "strata-vision not found: $VISION_BIN (run scripts/setup_strata.sh)"
 [[ -f "$HTTP" ]] || die "Strata HTTP front not found: $HTTP (run scripts/setup_strata.sh)"

@@ -89,6 +89,17 @@ def test_compare_writes_side_by_side(tmp_path):
     assert "base" in md and "lowbit" in md and f"{scores['base']:.1f}" in md
 
 
+def test_compare_fences_answers(tmp_path):
+    open_id = next(p.id for p in PROMPTS if p.kind == "open")
+    text = "# Heading\n```py\nx = 1\n```\n~~~~\ninner"
+    f = tmp_path / "a.jsonl"
+    f.write_text(json.dumps({"id": open_id, "content": text, "tool_name": None, "tool_args": None}))
+    out = tmp_path / "compare.md"
+    quality.compare({"a": f}, out)
+    md = out.read_text()
+    assert f"~~~~~\n{text}\n~~~~~\n" in md
+
+
 def test_run_prompts_against_fake_server(tmp_path):
     loop = asyncio.new_event_loop()
     started = threading.Event()

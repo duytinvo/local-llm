@@ -144,7 +144,11 @@ def compare(files: dict[str, Path], out_md: Path) -> dict[str, float]:
         lines += [f"### {p.id}", "", f"> {p.messages[-1]['content']}", ""]
         for label in labels:
             text = answers[label].get(p.id, {}).get("content", "(missing)")
-            lines += [f"**{label}**", "", text.strip(), "", "---", ""]
+            body = text.strip()
+            fence = "~~~~"
+            while fence in body:
+                fence += "~"
+            lines += [f"**{label}**", "", fence, body, fence, "", "---", ""]
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_md.write_text("\n".join(lines) + "\n")
     return pct

@@ -213,3 +213,9 @@ def test_killpg_after_ready_cleans_up(env_file, tmp_path):
     log = (logs / "strata-UD-IQ4_XS-32768.log").read_text()
     assert "fake front: engine args" in log and "fake front: bye" in log
     assert KEY not in log
+
+
+def test_missing_python_reported_before_port(env_file):
+    r = run(["UD-IQ4_XS"], env_file, STRATA_PYTHON=str(env_file.parent / "nope" / "python"))
+    assert r.returncode == 2
+    assert "python" in r.stderr.lower() and "in use" not in r.stderr
