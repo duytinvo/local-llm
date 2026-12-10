@@ -12,9 +12,9 @@ from aiohttp import web
 
 from router.app import SERVER_KWARGS, load_key, make_app
 from router.config import RouterConfig, load_config
+from router.engines import make_engines
 from router.health import RemoteHealth
 from router.local_server import LocalServer
-from router.presets import build_args, check_files, load_preset
 
 log = logging.getLogger("router")
 # How long aiohttp waits for running requests on shutdown; keep well under the
@@ -46,12 +46,11 @@ def main(argv: list[str] | None = None) -> int:
     if problem:
         log.warning("%s; /v1 requests get 503 until it exists", problem)
 
+    primary, fallback = make_engines(cfg)
     local = LocalServer(
-        cmd_factory=lambda: [str(cfg.llama_server), *build_args(
-            check_files(load_preset(cfg.presets_file, cfg.local_preset), cfg),
-            cfg.local_port, cfg.key_file)],
+        engine=primary,
+        fallback=fallback,
         port=cfg.local_port,
-        ready_timeout_s=cfg.local_ready_timeout_s,
         idle_timeout_s=cfg.idle_timeout_s,
         log_path=cfg.log_dir / "local-server.log",
         pid_path=cfg.log_dir / "local-server.pid",

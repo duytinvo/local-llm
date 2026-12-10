@@ -239,7 +239,8 @@ def make_app(cfg: RouterConfig, key: str | None, health: RemoteHealth, local: Lo
                        "last_check": health.last_check, "last_ok": health.last_ok},
             "local": {"state": local.state, "preset": cfg.local_preset, "pid": local.pid,
                       "in_flight": local.in_flight, "idle_s": local.idle_s,
-                      "last_error": local.last_error, "problem": local_problem(cfg)},
+                      "last_error": local.last_error, "problem": local_problem(cfg),
+                      "engine": local.engine_status},
             "routing_to": pick_backend(health.state),
         })
 
