@@ -268,6 +268,11 @@ def test_bad_watchdog_values_exit_2(env_file, var, value):
     assert var in r.stderr
 
 
+def test_watchdog_values_ignored_without_service(env_file):
+    r = run(["UD-IQ4_XS", "--dry-run"], env_file, STRATA_WATCHDOG_S="x", STRATA_WATCHDOG_POLL_S="0")
+    assert r.returncode == 0, r.stderr
+
+
 WATCHDOG_S = 1.0
 
 
@@ -420,12 +425,21 @@ def test_service_forwards_single_term(service):
     assert list(s.tmp.glob("strata-run.*")) == []
 
 
-def test_service_front_exit_is_not_status_2(service):
+def test_service_front_exit_while_serving_is_1(service):
     s = service()
     s.wait_for("ready on")
     os.kill(int(s.pid_file.read_text()), signal.SIGUSR1)  # the front exits with status 2
-    rc = s.p.wait(timeout=10)
-    assert rc not in (0, 2), s.text()
+    assert s.p.wait(timeout=10) == 1, s.text()
+
+
+def test_service_front_exit_during_load_passes_status_through(service):
+    s = service(loaded="false")
+    deadline = time.monotonic() + 20
+    while not s.pid_file.exists():
+        assert time.monotonic() < deadline and s.p.poll() is None, s.text()
+        time.sleep(0.05)
+    os.kill(int(s.pid_file.read_text()), signal.SIGUSR1)  # e.g. a config error: status 2
+    assert s.p.wait(timeout=10) == 2, s.text()  # RestartPreventExitStatus stops the restart loop
 
 
 def test_service_busy_port_exits_1(env_file, tmp_path):

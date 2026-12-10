@@ -60,11 +60,13 @@ if ((SERVICE)); then PORT="${STRATA_PORT:-8080}"; else PORT="${STRATA_PORT:-8081
 WATCHDOG_S="${STRATA_WATCHDOG_S:-30}"
 WATCHDOG_POLL_S="${STRATA_WATCHDOG_POLL_S:-5}"
 STOP_TIMEOUT_S="${STRATA_STOP_TIMEOUT_S:-60}"
-# Seconds, fractions allowed (tests); > 0.
-for v in WATCHDOG_S WATCHDOG_POLL_S STOP_TIMEOUT_S; do
-  [[ "${!v}" =~ ^[0-9]+(\.[0-9]+)?$ && "${!v}" =~ [1-9] ]] \
-    || die "STRATA_$v must be a number of seconds > 0, got '${!v}'"
-done
+# Seconds, fractions allowed (tests); > 0. The watchdog values only matter with --service.
+check_seconds() {
+  [[ "${!1}" =~ ^[0-9]+(\.[0-9]+)?$ && "${!1}" =~ [1-9] ]] \
+    || die "STRATA_$1 must be a number of seconds > 0, got '${!1}'"
+}
+check_seconds STOP_TIMEOUT_S
+if ((SERVICE)); then check_seconds WATCHDOG_S; check_seconds WATCHDOG_POLL_S; fi
 
 [[ -f "$ENV_FILE" ]] || die "Strata config not found: $ENV_FILE"
 # shellcheck source=/dev/null
@@ -168,7 +170,7 @@ stop_front() {
       start="$(now_us)"
       while kill -0 "$PID" 2>/dev/null && (($(now_us) - start < timeout_us)); do sleep 0.1; done
       if kill -0 "$PID" 2>/dev/null; then
-        echo "[serve_strata] the Strata server did not stop in ${STOP_TIMEOUT_S}s: killing it" >&2
+        echo "[serve_strata] the Strata server did not stop in ${STOP_TIMEOUT_S}s: killing it" >&2 || true
         kill -KILL "$PID" 2>/dev/null || true
         wait "$PID" 2>/dev/null || true
         return
@@ -179,8 +181,12 @@ stop_front() {
   if [[ -n "$TEE" ]]; then wait "$TEE" 2>/dev/null || true; fi
 }
 # On TERM/INT: stop the front, exit 128+signo. With systemd's KillMode=mixed only this script gets
-# the TERM; a killpg has already signalled every process in the group.
+# the TERM; a killpg has already signalled every process in the group. While the log writer and
+# the front are being launched (PID not yet known), the signal is held and handled right after.
+LAUNCHING=0
+PENDING_SIG=""
 on_signal() {
+  if ((LAUNCHING)); then PENDING_SIG=$1; return; fi
   stop_front
   exit "$1"
 }
@@ -210,22 +216,27 @@ copy_to_log() {
     printf '%s\n' "$line" >>"$LOG_FILE"
   done
 }
+LAUNCHING=1
 exec {OUT}> >(copy_to_log)
 TEE=$!
 STRATA_API_KEY="$KEY" PYTHONUNBUFFERED=1 "$PY" "$HTTP" "${SERVER_ARGS[@]}" --config "$CFG" \
   >&"$OUT" 2>&1 {OUT}>&- &
 PID=$!
 exec {OUT}>&-
+LAUNCHING=0
+if [[ -n "$PENDING_SIG" ]]; then on_signal "$PENDING_SIG"; fi
 unset KEY
 
-# Reap the HTTP front, then the log writer (so the log is complete); sets rc. In service mode a
-# front that exited is restarted by systemd, so rc is never 0 or 2 (RestartPreventExitStatus).
+# Reap the HTTP front, then the log writer (so the log is complete); sets rc. During load the
+# front's status passes through (2 = a config error, which stops systemd's restart loop). In
+# service mode a front that exits while serving must be restarted, so rc is then never 0 or 2.
+SERVING=0
 reap() {
   set +e
   wait "$PID"; rc=$?
   wait "$TEE"
   set -e
-  if ((SERVICE)) && ((rc == 0 || rc == 2)); then rc=1; fi
+  if ((SERVICE && SERVING)) && ((rc == 0 || rc == 2)); then rc=1; fi
 }
 
 # Sleep in the background, so a TERM is handled at once instead of after the sleep.
@@ -268,9 +279,8 @@ for ((i = 0; i < READY_TIMEOUT; i++)); do
   nap 1
 done
 if ((i >= READY_TIMEOUT)); then
-  echo "[serve_strata] not ready after ${READY_TIMEOUT}s, stopping" >&2
-  kill "$PID" 2>/dev/null || true
-  reap
+  echo "[serve_strata] not ready after ${READY_TIMEOUT}s, stopping" >&2 || true
+  stop_front "$(to_us "$STOP_TIMEOUT_S")"
   exit 1
 fi
 
@@ -281,6 +291,7 @@ fi
 
 # Engine watchdog: the engine has loaded once; from here a poll is bad when it is not loaded,
 # unanswered or not JSON. Bad polls lasting STRATA_WATCHDOG_S without a good one end the run.
+SERVING=1
 window_us="$(to_us "$WATCHDOG_S")"
 bad_since=""
 while kill -0 "$PID" 2>/dev/null; do
@@ -290,13 +301,13 @@ while kill -0 "$PID" 2>/dev/null; do
     bad_since="$(now_us)"
   elif (($(now_us) - bad_since >= window_us)); then
     msg="[serve_strata] engine not loaded for ${WATCHDOG_S}s: exiting for systemd to restart"
-    echo "$msg" >&2
-    echo "=== $(date -Is) $msg" >>"$LOG_FILE"
+    echo "$msg" >&2 || true
+    echo "=== $(date -Is) $msg" 2>/dev/null >>"$LOG_FILE" || true
     stop_front "$(to_us "$STOP_TIMEOUT_S")"
     exit 3
   fi
   nap "$WATCHDOG_POLL_S"
 done
 reap
-echo "[serve_strata] the Strata server exited (rc=$rc); see $LOG_FILE" >&2
+echo "[serve_strata] the Strata server exited (rc=$rc); see $LOG_FILE" >&2 || true
 exit "$rc"
