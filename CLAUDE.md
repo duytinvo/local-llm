@@ -9,7 +9,7 @@ README.md for setup and usage.
 
 Status: 1a, 1b and 1c are done. The `llm` systemd user service on the 3090 (on the tailnet)
 has run Strata v0.2.29 since 2026-12-10 (preset `max`, 192K); llama.cpp is the rollback
-engine. 1b was merged via PRs #1 and #3. The Mac router starts Strata as its default local
+engine. Ollama was evaluated on the 3090 and failed the replace-Strata bar (see README). 1b was merged via PRs #1 and #3. The Mac router starts Strata as its default local
 engine, with a llama.cpp fallback, and treats a remote `/health` with `"loaded": false` as
 down. Design: `docs/superpowers/specs/2026-12-10-strata-service-design.md`.
 
@@ -79,6 +79,10 @@ curl -s 127.0.0.1:8080/router/status      # remote health, local engine state, f
 - Strata evaluation (RTX 3090, separate engine):
   - `scripts/`: `setup_strata.sh`, `serve_strata.sh`, `strata_eval.sh` (+ `strata_eval.py`), `strata_pack_check.py`.
   - `bench/quality.py`, `config/strata.env`, `docs/strata-eval.md`. The `strata/` checkout is git-ignored.
+- Ollama vs Strata (3090; verdict FAIL, Strata stays):
+  - `scripts/`: `setup_ollama.sh`, `engine_compare.sh` (+ `engine_compare.py`); `bench/concurrency.py`
+    (two_agents, chat_behind_doc); `config/ollama.env`.
+  - Results: `bench/results/engine-compare-summary.md`; spec `docs/superpowers/specs/2026-12-10-ollama-3090-design.md`.
 - `docs/superpowers/`
   - `specs/` and `plans/` are the source of truth for design decisions.
   - Read the relevant spec before changing behaviour, and update it when the design changes.
@@ -126,4 +130,9 @@ curl -s 127.0.0.1:8080/router/status      # remote health, local engine state, f
   - The eval refuses to run unless the effective `ENGINE` (`config/llm.env`, then
     `config/llm.local.env`) is `llama.cpp`: switch back first.
   - Packs are gated by `models/strata/<quant>/.done`. The pack check's accepted differences come from the spec.
+- **Engine comparison (Ollama):**
+  - Run `scripts/engine_compare.sh`, never `engine_compare.py` directly. The `.sh` takes `llm` (and the
+    tailnet endpoint) offline and restores it.
+  - Ports: 8081 Strata, 8082 llama.cpp, 11434 Ollama. Never 8080.
+  - Ollama lives in `~/.local/ollama-<ver>` (`setup_ollama.sh`); its merged GGUF is under git-ignored `models/`.
 - **Workflow:** superpowers skills. Brainstorm → spec → plan → subagent-driven implementation with spec and quality reviews.

@@ -192,6 +192,27 @@ scripts/strata_eval.sh        # the whole evaluation; takes llm (and the tailnet
 
 Since 2026-12-10 `llm.service` runs Strata (see "Strata on the 3090" above); llama.cpp stays installed for rollback.
 
+## Ollama vs Strata on the 3090 (evaluation)
+
+Could Ollama replace Strata as the 3090 engine? **No (FAIL).** On the verdict config (`ollama-2`: 2 parallel
+slots of 131072) decode was 0.37× (code), 0.46× (prose) and 0.22× (long100k) of Strata, and long100k
+time to first token was 2.01×. `two_agents` took 1.65× Strata's wall time (7.9 s against Strata's serial
+4.7 s). A short chat request behind a long document waited 43.9 s for its first token (bar: 5.0 s).
+Ollama 0.40.21 put only about 19 of 30 GB on the GPU. It passed function (all live checks except
+auth, which needs a proxy because Ollama has no API key), context (96,445 prompt tokens, not
+truncated) and swap. The `llama.cpp-np2` config (2 slots of 131072) ran out of GPU memory at start.
+Strata stays the 3090 engine. Full tables: `bench/results/engine-compare-summary.md`;
+design: `docs/superpowers/specs/2026-12-10-ollama-3090-design.md`; other numbers: `docs/benchmarks.md`.
+
+- **Install:** `scripts/setup_ollama.sh` (pinned and checksummed, no sudo) unpacks Ollama into
+  `~/.local/ollama-<ver>` and merges the split GGUF into `models/ollama/` (git-ignored). Versions and paths
+  are in `config/ollama.env`.
+- **Env:** the run sets `OLLAMA_HOST=127.0.0.1:11434`, flash attention, q8_0 KV cache and
+  `OLLAMA_NUM_PARALLEL` per config. Ollama has no API key, so a remote setup would need a proxy.
+- **Re-run:** `scripts/engine_compare.sh [--only cfg,...] [--runs 3] [--skip-live]`. It takes `llm` (and
+  the tailnet endpoint) offline, runs each engine alone on 8081 (Strata), 8082 (llama.cpp) and 11434
+  (Ollama), writes the summary, and restores `llm`.
+
 ## Mac setup
 
 Apple silicon. `setup_mac.sh` is idempotent, bash 3.2-safe and never runs sudo: it prints
