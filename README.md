@@ -342,28 +342,26 @@ Decode tok/s, greedy, thinking off, 512 max tokens, median of 3. The last column
 to first token on the ~97K-token document. The figures are copied from the measured rows in
 `bench/results/results.jsonl`; see [`docs/benchmarks.md`](docs/benchmarks.md) for every run.
 
-**RTX 3090 (`aiml`), `max` preset (192K context), UD-IQ4_XS on both engines.** Strata v0.2.29
-(3f72fa282, MTP spec 3 / min-p 0.35) vs tuned llama.cpp f7c9e791e. Source:
-`bench/results/strata-192k-summary.md`.
+**RTX 3090 (`aiml`), 2026-12-10, back to back, one engine loaded at a time**
+(`bench/results/engine-compare-summary.md`). All engines run our UD-IQ4_XS. Strata and
+llama.cpp use the `max` preset (192K context). Ollama runs with flash attention and a q8_0 KV
+cache, and fits only about 19 of 30 GB on the GPU.
 
 | engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
 |---|---|---|---|---|---|---|
-| Strata `max` | 275.5 | 203.9 | 428.7 | 274.8 | 253.1 | 23.7 s |
-| llama.cpp `max` | 123.2 | 91.7 | 197.8 | 127.1 | 120.1 | 64.9 s |
+| Strata v0.2.29 3f72fa282 (MTP 3 / 0.35) | 266.9 | 214.5 | 439.1 | 281.5 | 249.3 | 23.1 s |
+| Ollama 0.40.21 GGUF (1 slot, 196608) | 107.8 | 107.3 | — | 83.6 | 56.7 | 35.8 s |
+| Ollama 0.40.21 GGUF (2 slots, 131072) | 100.0 | 98.7 | — | 79.0 | 55.6 | 46.5 s |
+| llama.cpp f7c9e791e | 124.8 | 89.9 | 195.9 | 132.1 | 117.3 | 67.2 s |
 
-Ollama 0.40.21 on the same 3090, same model file (UD-IQ4_XS), from the same-session engine
-comparison run (2026-12-10, `bench/results/engine-compare-summary.md`; see "Ollama vs Strata on
-the 3090" above). Its tool call shows no decode rate: Ollama sends the call in one chunk.
-
-| engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
-|---|---|---|---|---|---|---|
-| Ollama `ollama-1` (1 slot of 196608) | 107.8 | 107.3 | — | 83.6 | 56.7 | 35.8 s |
-| Ollama `ollama-2` (2 slots of 131072) | 100.0 | 98.7 | — | 79.0 | 55.6 | 46.5 s |
+- Ollama's tool call shows no decode rate, for the same reason as on the Mac (below).
+- Strata and llama.cpp measured within about 5% of this in the earlier 192K fit run
+  (`bench/results/strata-192k-summary.md`): Strata 275.5 / 203.9 / 428.7 / 274.8 / 253.1 and
+  23.7 s; llama.cpp 123.2 / 91.7 / 197.8 / 127.1 / 120.1 and 64.9 s.
 
 **MacBook M5 Max (64 GB), `long` preset (128K context), 2026-12-10, back to back, one engine
 loaded at a time** (`run=ollama-comparison`). Strata, llama.cpp and Ollama GGUF run our
-UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like. For Ollama
-on the 3090, see the table above.
+UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like.
 
 | engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
 |---|---|---|---|---|---|---|
