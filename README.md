@@ -30,6 +30,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 | 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
 | 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
 | 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | switched 2026-12-10: the `llm` service runs Strata v0.2.29, preset `max` (192K); see "Strata on the 3090" and `docs/superpowers/specs/2026-12-10-strata-service-design.md` |
+| — | Ollama vs Strata on the 3090 | evaluated 2026-12-10 (#20): Ollama 0.40.21 rejected, Strata stays; see "Ollama vs Strata on the 3090" |
 
 Architecture diagrams: [`docs/architecture.md`](docs/architecture.md). Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
 Research notes: `docs/research/`. Benchmarks: `docs/benchmarks.md`.
@@ -160,7 +161,9 @@ single preset.
 
 - **Live checks** (`scripts/strata_live_checks.py`, through the tailnet URL, 2026-12-10):
   multi_turn_tools, parallel_tools, stream_tools, thinking_off, long_sampled, auth_required
-  and over_128k all passed.
+  and over_128k all passed. Checks run at temperature 0 (except long_sampled), and
+  parallel_tools passes if any of 3 tries makes two or more calls: in one sample the model
+  sometimes chooses a single call.
 - **Re-measure presets:** switch to llama.cpp first (the eval refuses to run unless
   `ENGINE=llama.cpp`), then `scripts/strata_eval.sh --only S5 --skip-sweep`.
 - **Upgrades:** Strata stays pinned. Run the pack check, smoke test and bench before serving
