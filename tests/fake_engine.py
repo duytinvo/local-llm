@@ -2,8 +2,9 @@
 """Stub engines for engine_compare tests: fake_openai_server's app (tool-aware) on 127.0.0.1,
 plus what engine_compare reads from each engine. No GPU, no model.
 
-  fake_engine.py llama PORT        llama-server-like n_ctx log lines (per slot: FAKE_SLOT_CTX,
-                                   total: slot x LLM_PARALLEL), then serves
+  fake_engine.py llama PORT        llama-server's "initializing, n_slots = ..." log line
+                                   (n_slots: LLM_PARALLEL, else 4; n_ctx_slot: FAKE_SLOT_CTX;
+                                   kv_unified: FAKE_KV_UNIFIED, default true), then serves
   fake_engine.py strata PORT       /health {"status": "ok", "loaded": true,
                                    "max_context": FAKE_MAX_CONTEXT}
   fake_engine.py ollama-serve      port from OLLAMA_HOST; /api/version, /api/create,
@@ -54,10 +55,11 @@ def serve(kind: str, port: int) -> None:
     handlers: dict = {}
     if kind == "llama":
         slot = int(os.environ.get("FAKE_SLOT_CTX", "131072"))
-        n = int(os.environ.get("LLM_PARALLEL") or 1)
-        print(f"llama_context: n_ctx         = {slot * n}", flush=True)
-        for i in range(n):
-            print(f"slot   load_model: id  {i} | task -1 | new slot, n_ctx = {slot}", flush=True)
+        n = int(os.environ.get("LLM_PARALLEL") or 4)  # llama-server picks 4 slots without -np
+        unified = os.environ.get("FAKE_KV_UNIFIED", "true")
+        # the format of llama.cpp f7c9e791e (logs/engine-compare/llama.cpp-max.log)
+        print(f"0.19.141.604 I srv    load_model: initializing, n_slots = {n}, "
+              f"n_ctx_slot = {slot}, kv_unified = '{unified}'", flush=True)
         event(f"start llama {port} parallel={os.environ.get('LLM_PARALLEL', '')}")
     elif kind == "strata":
         async def health(request):

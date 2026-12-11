@@ -280,7 +280,8 @@ def test_ollama2_run_error_keeps_measured_values():
     assert v.criteria["decode_code"].passed is True
     assert v.criteria["function"].passed is False
     assert "server died during live checks" in v.criteria["function"].detail
-    assert "server died during live checks" in ec.overall_line(v)
+    line = ec.overall_line(v)
+    assert "errored: server died during live checks" in line and "did not run" not in line
 
 
 def test_ollama2_absent_is_undecided():
@@ -402,7 +403,82 @@ def test_missing_tool_record_on_errored_candidate_fails_function():
     r["ollama-2"].error = "died before tool"
     del r["ollama-2"].workloads["tool"]
     c = ec.verdict(r).criteria["function"]
-    assert c.passed is False and c.detail == "ollama-2 did not run: died before tool"
+    assert c.passed is False and c.detail == "ollama-2 errored: died before tool"
+
+
+def test_swap_of_errored_config_with_nothing_measured_fails():
+    """A config that errored before any workload: its swap reading (0) is no PASS."""
+    r = _all_pass()
+    r["ollama-2"] = ec.ConfigResult(config=ec.CONFIGS["ollama-2"], version=None, workloads={},
+                                    scenarios={}, live={}, memory={"own_swap_mib": 0},
+                                    error="did not start (exit 1)", notes=[])
+    c = ec.verdict(r).criteria["swap"]
+    assert c.passed is False and c.detail == "ollama-2 did not run: did not start (exit 1)"
+
+
+def test_swap_of_errored_config_with_workloads_is_judged():
+    r = _all_pass()
+    r["ollama-2"].error = "died during live checks"
+    assert ec.verdict(r).criteria["swap"].passed is True
+
+
+def test_function_value_counts_needs_proxy_separately():
+    r = _all_pass()
+    r["ollama-2"].live["auth_required"] = "needs proxy"
+    assert ec.verdict(r).criteria["function"].value == "5 ok, 1 needs proxy"
+    r["ollama-2"].live["parallel_tools"] = "FAIL 1 tool call(s)"
+    assert ec.verdict(r).criteria["function"].value == "4 ok, 1 needs proxy, 1 not ok"
+    assert ec.verdict(_all_pass()).criteria["function"].value == "6 ok"
+
+
+def test_summary_runs_from_meta():
+    r = _all_pass()
+    text = ec.render_summary(r, ec.verdict(r), {**META, "runs": 1})
+    assert "median of 1;" in text and f"median of {ec.RUNS};" not in text
+    assert "scenarios: two_agents, chat_behind_doc (1 run each)" in text
+    assert f"median of {ec.RUNS};" in ec.render_summary(r, ec.verdict(r), META)
+
+
+def test_summary_llama_without_np_says_slots_auto():
+    r = _all_pass()
+    r["llama.cpp-max"] = _result("llama.cpp-max")
+    text = ec.render_summary(r, ec.verdict(r), META)
+    line = next(l for l in text.splitlines() if l.startswith("llama.cpp v1, port 8082, ctx 196608"))
+    assert "1 slot(s)" not in line and "slots auto" in line and "-np" in line, line
+    np2 = _result("llama.cpp-np2")
+    text = ec.render_summary({**r, "llama.cpp-np2": np2}, ec.verdict(r), META)
+    assert "ctx 131072 per slot, 2 slot(s), preset long" in text
+
+
+# A verbatim line from logs/engine-compare/llama.cpp-max.log (llama.cpp f7c9e791e).
+REAL_LLAMA_LINE = ("0.19.141.604 I srv    load_model: initializing, n_slots = 4, "
+                   "n_ctx_slot = 196608, kv_unified = 'true'")
+
+
+def test_parse_llama_ctx_real_line():
+    assert ec.parse_llama_ctx("noise\n" + REAL_LLAMA_LINE + "\nmore") == ec.LlamaCtx(4, 196608, True)
+
+
+def test_parse_llama_ctx_not_unified():
+    line = REAL_LLAMA_LINE.replace("n_slots = 4", "n_slots = 2").replace(
+        "196608", "131072").replace("'true'", "'false'")
+    assert ec.parse_llama_ctx(line) == ec.LlamaCtx(2, 131072, False)
+
+
+def test_parse_llama_ctx_old_slot_lines_and_nothing():
+    old = "\n".join(f"slot load_model: id  {i} | task -1 | new slot, n_ctx = 65536"
+                    for i in range(2))
+    assert ec.parse_llama_ctx(old) == ec.LlamaCtx(2, 65536, None)
+    assert ec.parse_llama_ctx("nothing here") == ec.LlamaCtx(None, None, None)
+
+
+def test_llama_ctx_notes():
+    unified = ec.llama_ctx_notes(ec.LlamaCtx(4, 196608, True))
+    assert "4 slot(s)" in unified and "196608 per slot" in unified
+    assert "unified" in unified and "shared by all slots" in unified
+    separate = ec.llama_ctx_notes(ec.LlamaCtx(2, 131072, False))
+    assert "2 slot(s)" in separate and "own KV" in separate
+    assert "?" in ec.llama_ctx_notes(ec.LlamaCtx(None, None, None))
 
 
 def test_missing_tool_record_without_error_is_undecided():
@@ -528,12 +604,17 @@ def test_llama_adapter_start_ready_stop(rt):
     assert not strata_eval.port_open(rt["ports"]["LLAMA"])
 
 
-def test_llama_max_has_no_parallel(rt):
+def test_llama_max_has_no_parallel(rt, monkeypatch):
+    monkeypatch.setenv("FAKE_SLOT_CTX", "196608")
     eng = ec.make_engine(_cfg("llama.cpp-max"))
     _up(eng)
     eng.stop()
     port = rt["ports"]["LLAMA"]
     assert f"argv serve.sh max LLM_PORT={port} LLM_PARALLEL=" in _events(rt)
+    notes = eng.context_notes()  # the fake, like llama-server, picks 4 slots without -np
+    assert any("4 slot(s)" in n and "196608 per slot" in n and "unified" in n
+               for n in notes), notes
+    assert not any("WARNING" in n or "not found" in n for n in notes), notes
 
 
 def test_np2_slot_below_128k_is_noted(rt, monkeypatch):

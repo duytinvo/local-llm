@@ -40,6 +40,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
@@ -68,11 +69,23 @@ class EngineConfig:
     candidate: bool  # the config the verdict is judged on
     extra: tuple[tuple[str, object], ...] = ()  # (key, value) pairs; a tuple keeps it hashable
 
+    @property
+    def auto_slots(self) -> bool:
+        """llama.cpp without -np: llama-server picks the slot count (4 in f7c9e791e)."""
+        return self.engine == "llama.cpp" and self.parallel <= 1
+
+    @property
+    def slots_text(self) -> str:
+        if self.auto_slots:
+            return "slots auto (no -np: llama-server's default; see the log note)"
+        return f"{self.parallel} slot(s)"
+
 
 CONFIGS: dict[str, EngineConfig] = {
     c.name: c for c in [
         EngineConfig("strata", "strata", 8081, 196608, 1, "max", False,
                      (("quant", "UD-IQ4_XS"), ("spec", 3), ("spec_min_p", 0.35))),
+        # No -np, as the rollback service: llama-server picks the slots (4, one unified KV pool).
         EngineConfig("llama.cpp-max", "llama.cpp", 8082, 196608, 1, "max", False),
         # serve.sh long with -np 2: each slot >= 131072 (unified KV if needed).
         EngineConfig("llama.cpp-np2", "llama.cpp", 8082, 131072, 2, "long", False),
@@ -146,6 +159,7 @@ class Verdict:
     informational: dict[str, dict[str, Criterion]]  # config -> criteria, not part of overall
     overall: bool  # True only if every criterion passed
     error: str | None = None  # the candidate's run error, if it was attempted and failed
+    ran: bool = True  # False: the candidate errored before measuring anything
 
     @property
     def undecided(self) -> list[str]:
@@ -163,13 +177,21 @@ def _missing(who: str, res: ConfigResult | None, what: str) -> str:
     return f"{who} {what} missing{why}"
 
 
+def _measured(res: ConfigResult | None) -> bool:
+    """Whether any workload or scenario of the config was measured."""
+    return res is not None and bool(res.workloads or res.scenarios)
+
+
+def _error_text(who: str, res: ConfigResult) -> str:
+    return f"{who} {'errored' if _measured(res) else 'did not run'}: {res.error}"
+
+
 def _absent(label: str, threshold: str, value: str, baseline: str, who: str,
             cand: ConfigResult | None, what: str) -> Criterion:
     """The judged config's value is missing. If it was attempted and errored (did not start, did
     not fit, died) that is a result: FAIL. With no ConfigResult at all: undecided."""
     if cand is not None and cand.error:
-        return Criterion(label, threshold, value, baseline, None, False,
-                         f"{who} did not run: {cand.error}")
+        return Criterion(label, threshold, value, baseline, None, False, _error_text(who, cand))
     return Criterion(label, threshold, value, baseline, None, None, f"{who} {what} missing")
 
 
@@ -228,7 +250,7 @@ def _context(cand: ConfigResult | None, who: str) -> Criterion:
         return Criterion(label, threshold, value, "—", None, False,
                          f"prompt truncated: {_v(pt)} < {floor} tokens")
     return Criterion(label, threshold, value, "—", None, True,
-                     f"{pt} prompt tokens with {cand.config.parallel} slot(s) of "
+                     f"{pt} prompt tokens with {cand.config.slots_text} of "
                      f"{cand.config.ctx}")
 
 
@@ -281,10 +303,22 @@ def _swap(cand: ConfigResult | None, base: ConfigResult | None, who: str) -> Cri
     swap = None if cand is None else (cand.memory or {}).get("own_swap_mib")
     value = _v(swap)
     baseline = _v(None if base is None else (base.memory or {}).get("own_swap_mib"))
-    if swap is None:
+    if swap is None or (cand.error and not _measured(cand)):
+        # an engine that errored before any workload: its swap reading proves nothing
         return _absent(label, threshold, value, baseline, who, cand, "own swap")
     return Criterion(label, threshold, value, baseline, None, swap <= limit,
                      f"peak own swap {swap} MiB")
+
+
+def _live_counts(live: dict[str, str]) -> str:
+    """e.g. "5 ok, 1 needs proxy" (a needs-proxy check is neither ok nor a failure)."""
+    if not live:
+        return "—"
+    ok = sum(v == "ok" for v in live.values())
+    proxy = sum(v == NEEDS_PROXY for v in live.values())
+    other = len(live) - ok - proxy
+    return ", ".join([f"{ok} ok"] + ([f"{proxy} needs proxy"] if proxy else [])
+                     + ([f"{other} not ok"] if other else []))
 
 
 def _function(cand: ConfigResult | None, who: str) -> Criterion:
@@ -299,7 +333,7 @@ def _function(cand: ConfigResult | None, who: str) -> Criterion:
         bad = {"tool workload": f"FAIL {_rec_error(tool)}", **bad}
     proxy = [k for k, v in live.items() if v == NEEDS_PROXY and k in PROXY_OK_LIVE]
     missing = ([] if tool else ["tool workload"]) + [k for k in REQUIRED_LIVE if k not in live]
-    value = f"{sum(v == 'ok' for v in live.values())}/{len(live)} ok" if live else "—"
+    value = _live_counts(live)
     if bad:
         return Criterion(label, threshold, value, "—", None, False,
                          "; ".join(f"{k}: {v}" for k, v in bad.items()))
@@ -333,7 +367,8 @@ def verdict(results: dict[str, ConfigResult]) -> Verdict:
     error = None if cand is None else cand.error
     # A run error fails the verdict even if every value was measured: the config did not run clean.
     return Verdict(criteria, info,
-                   error is None and all(c.passed is True for c in criteria.values()), error)
+                   error is None and all(c.passed is True for c in criteria.values()), error,
+                   cand is None or _measured(cand))
 
 
 def _result_word(passed: bool | None) -> str:
@@ -345,7 +380,8 @@ def overall_line(v: Verdict) -> str:
     extra = f"; undecided: {', '.join(v.undecided)}" if v.undecided else ""
     if v.error:
         failed = f"; failed {', '.join(v.failed)}" if v.failed else ""
-        return f"**{q} FAIL**: {CANDIDATE} did not run: {v.error}{failed}{extra}."
+        how = "errored" if v.ran else "did not run"
+        return f"**{q} FAIL**: {CANDIDATE} {how}: {v.error}{failed}{extra}."
     if v.overall:
         return f"**{q} PASS**: every criterion of the verdict bar holds."
     if v.failed:
@@ -363,7 +399,7 @@ def _config_section(res: ConfigResult) -> list[str]:
     c = res.config
     L = [f"## {c.name}", "",
          f"{c.engine} {_v(res.version)}, port {c.port}, ctx {c.ctx} per slot, "
-         f"{c.parallel} slot(s), preset {_v(c.preset)}"
+         f"{c.slots_text}, preset {_v(c.preset)}"
          + (f", {', '.join(f'{k} {v}' for k, v in c.extra)}" if c.extra else "")
          + ("; **verdict config**" if c.candidate else "") + ".", ""]
     if res.error:
@@ -424,8 +460,9 @@ def render_summary(results: dict[str, ConfigResult], v: Verdict, meta: dict) -> 
          f"- date: {_cell(meta.get('date'))}"]
     L += [f"- {k}: {_cell(val)}" for k, val in meta.items() if k != "date"]
     L += [f"- {n}: {_v(r.version)}" for n, r in results.items()]
-    L += [f"- workloads: {' '.join(WORKLOADS)}, median of {RUNS}; scenarios: "
-          f"{', '.join(SCENARIOS)}; UD-IQ4_XS, thinking off, one engine resident at a time",
+    L += [f"- workloads: {' '.join(WORKLOADS)}, median of {meta.get('runs', RUNS)}; scenarios: "
+          f"{', '.join(SCENARIOS)} (1 run each); UD-IQ4_XS, thinking off, one engine resident "
+          "at a time",
           "", overall_line(v), ""]
     for name in CONFIGS:
         if name in results:
@@ -647,18 +684,42 @@ class StrataEngine(Engine):
         return notes + self._ctx_check(ctx, "Strata /health max_context")
 
 
-_LLAMA_TOTAL = re.compile(r"llama_context: n_ctx\s*=\s*(\d+)")
+# llama.cpp f7c9e791e: "srv    load_model: initializing, n_slots = 4, n_ctx_slot = 196608,
+# kv_unified = 'true'". Older builds: one "new slot, n_ctx = N" line per slot, or n_ctx_seq.
+_LLAMA_INIT = re.compile(r"n_slots\s*=\s*(\d+),\s*n_ctx_slot\s*=\s*(\d+)"
+                         r"(?:,\s*kv_unified\s*=\s*'?(true|false)'?)?")
 _LLAMA_SLOT = re.compile(r"new slot.*?n_ctx(?:_slot)?\s*=\s*(\d+)")
 _LLAMA_SEQ = re.compile(r"n_ctx_seq\s*=\s*(\d+)")
 
 
-def parse_llama_ctx(text: str) -> tuple[int | None, list[int]]:
-    """(total n_ctx, per-slot n_ctx of each slot) from a llama-server log."""
-    total = _LLAMA_TOTAL.findall(text)
+class LlamaCtx(NamedTuple):
+    n_slots: int | None
+    n_ctx_slot: int | None
+    kv_unified: bool | None  # None: the log does not say
+
+
+def parse_llama_ctx(text: str) -> LlamaCtx:
+    """Slot count, per-slot context and KV layout from a llama-server log (last load wins)."""
+    init = _LLAMA_INIT.findall(text)
+    if init:
+        n, ctx, unified = init[-1]
+        return LlamaCtx(int(n), int(ctx), None if not unified else unified == "true")
     slots = [int(x) for x in _LLAMA_SLOT.findall(text)]
-    if not slots:
-        slots = [int(x) for x in _LLAMA_SEQ.findall(text)][:1]
-    return (int(total[-1]) if total else None), slots
+    if slots:
+        return LlamaCtx(len(slots), min(slots), None)
+    seq = _LLAMA_SEQ.findall(text)
+    return LlamaCtx(None, int(seq[0]) if seq else None, None)
+
+
+def llama_ctx_notes(c: LlamaCtx) -> str:
+    q = lambda x: "?" if x is None else x  # noqa: E731
+    note = f"llama-server log: {q(c.n_slots)} slot(s), n_ctx_slot {q(c.n_ctx_slot)} per slot"
+    if c.kv_unified is True:
+        note += (f"; kv_unified true: one KV pool shared by all slots, so {q(c.n_ctx_slot)} is "
+                 "a per-request cap that concurrent requests share, not a reservation per slot")
+    elif c.kv_unified is False:
+        note += "; kv_unified false: each slot has its own KV cache"
+    return note
 
 
 class LlamaEngine(Engine):
@@ -675,12 +736,9 @@ class LlamaEngine(Engine):
         return llama_head() or "unknown"
 
     def context_notes(self) -> list[str]:
-        total, slots = parse_llama_ctx(self.log_text())
-        per_slot = min(slots) if slots else None
-        notes = [f"llama-server context: {total if total is not None else '?'} total, "
-                 f"{per_slot if per_slot is not None else '?'} per slot ({len(slots)} slot "
-                 f"line(s) in the server log)"]
-        return notes + self._ctx_check(per_slot, f"llama-server log {self.log_path}")
+        c = parse_llama_ctx(self.log_text())
+        return [llama_ctx_notes(c)] + self._ctx_check(c.n_ctx_slot,
+                                                      f"llama-server log {self.log_path}")
 
 
 def ollama_settings() -> dict[str, str]:
@@ -866,7 +924,7 @@ def run_config(cfg: EngineConfig, runs: int = RUNS, skip_live: bool = False) -> 
     busy = no_engine_resident()
     if busy:
         raise RunAbort(f"not starting {cfg.name}: {busy}")
-    log(f"=== {cfg.name}: {cfg.engine}, ctx {cfg.ctx} per slot, {cfg.parallel} slot(s), "
+    log(f"=== {cfg.name}: {cfg.engine}, ctx {cfg.ctx} per slot, {cfg.slots_text}, "
         f"port {cfg.port}")
     eng = make_engine(cfg)
     passing: list[dict] = []  # records for results.jsonl, written once the memory peaks are known
