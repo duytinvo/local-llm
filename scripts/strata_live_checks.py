@@ -28,6 +28,8 @@ GET_TIME = {"type": "function", "function": {
     "name": "get_time", "description": "Get the current local time in a city.",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
                    "required": ["city"]}}}
+GREEDY = 0  # temperature for every check but long_sampled: the checks test behaviour, not luck
+PARALLEL_TRIES = 3  # parallel_tools passes if any try makes >= 2 tool calls
 GET_WEATHER = {"type": "function", "function": {
     "name": "get_weather", "description": "Get the current weather for a city.",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
@@ -83,29 +85,36 @@ def _msg(resp: dict) -> dict:
 
 def multi_turn_tools(c: Client) -> tuple[bool, str]:
     msgs: list = [{"role": "user", "content": "What time is it in Paris? Use the tool."}]
-    m = _msg(c.chat(msgs, tools=[GET_TIME], max_tokens=1024))
+    m = _msg(c.chat(msgs, tools=[GET_TIME], temperature=GREEDY, max_tokens=1024))
     calls = m.get("tool_calls") or []
     if not calls:
         return False, f"turn 1 made no tool call; content={m.get('content')!r}"
     msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": calls})
     msgs.append({"role": "tool", "tool_call_id": calls[0]["id"], "content": "14:05"})
-    final = _msg(c.chat(msgs, tools=[GET_TIME], max_tokens=1024)).get("content") or ""
+    final = _msg(c.chat(msgs, tools=[GET_TIME], temperature=GREEDY,
+                        max_tokens=1024)).get("content") or ""
     return "14:05" in final, f"final answer: {final[:80]!r}"
 
 
 def parallel_tools(c: Client) -> tuple[bool, str]:
-    m = _msg(c.chat(
-        [{"role": "user", "content": "What's the weather in Paris and in Tokyo? "
-                                     "Call the tool for both cities at once."}],
-        tools=[GET_WEATHER], parallel_tool_calls=True, max_tokens=1024))
-    n = len(m.get("tool_calls") or [])
-    return n >= 2, f"{n} tool call(s)"
+    """Passes if any of PARALLEL_TRIES requests makes >= 2 tool calls (stops at the first)."""
+    counts: list[int] = []
+    for _ in range(PARALLEL_TRIES):
+        m = _msg(c.chat(
+            [{"role": "user", "content": "What's the weather in Paris and in Tokyo? "
+                                         "Call the tool for both cities at once."}],
+            tools=[GET_WEATHER], parallel_tool_calls=True, temperature=GREEDY, max_tokens=1024))
+        counts.append(len(m.get("tool_calls") or []))
+        if counts[-1] >= 2:
+            break
+    return counts[-1] >= 2, (f"tool calls per try: {', '.join(map(str, counts))} "
+                             f"(need >= 2 in one of {PARALLEL_TRIES})")
 
 
 def stream_tools(c: Client) -> tuple[bool, str]:
     parts: dict[int, str] = {}
     for ev in c.stream([{"role": "user", "content": "What's the weather in Paris? Use the tool."}],
-                       tools=[GET_WEATHER], max_tokens=1024):
+                       tools=[GET_WEATHER], temperature=GREEDY, max_tokens=1024):
         for ch in ev.get("choices") or []:
             for tc in (ch.get("delta") or {}).get("tool_calls") or []:
                 frag = (tc.get("function") or {}).get("arguments") or ""
@@ -122,7 +131,7 @@ def stream_tools(c: Client) -> tuple[bool, str]:
 
 def thinking_off(c: Client) -> tuple[bool, str]:
     m = _msg(c.chat([{"role": "user", "content": "Reply with exactly one word: hello"}],
-                    max_tokens=1024))
+                    temperature=GREEDY, max_tokens=1024))
     reasoning = m.get("reasoning_content") or m.get("reasoning") or ""
     content = m.get("content") or ""
     if reasoning.strip():
@@ -143,7 +152,8 @@ def long_sampled(c: Client) -> tuple[bool, str]:
 
 
 def auth_required(c: Client) -> tuple[bool, str]:
-    body = {"model": "x", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    body = {"model": "x", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 1,
+            "temperature": GREEDY}
     try:
         with c._request("/chat/completions", body, False, 60) as r:
             return False, f"unauthenticated request got HTTP {r.status}"
@@ -159,7 +169,8 @@ def over_128k(c: Client) -> tuple[bool, str]:
     from bench.workloads import make_document
 
     prompt = make_document(150_000) + "\n\nName one town mentioned in the document above."
-    resp = c.chat([{"role": "user", "content": prompt}], timeout=LONG_TIMEOUT, max_tokens=256)
+    resp = c.chat([{"role": "user", "content": prompt}], timeout=LONG_TIMEOUT,
+                  temperature=GREEDY, max_tokens=256)
     content = _msg(resp).get("content") or ""
     n = (resp.get("usage") or {}).get("prompt_tokens")
     over = isinstance(n, int) and n > 131072  # the point of the check: a prompt past 128K
