@@ -30,6 +30,7 @@ http://127.0.0.1:8080/v1        API key: ~/.config/local-llm/key
 | 1a | 3090 baseline: build, presets, benchmark harness, tuner, systemd, Tailscale | live: tuned, running as a service, on the tailnet |
 | 1b | Mac server + router | merged (#1, #3); tuned on the M5 Max; Strata is now its default local engine, with llama.cpp fallback |
 | 1c | [Strata](https://github.com/Niko1221/Strata) engine on the 3090 | switched 2026-12-10: the `llm` service runs Strata v0.2.29, preset `max` (192K); see "Strata on the 3090" and `docs/superpowers/specs/2026-12-10-strata-service-design.md` |
+| — | Ollama vs Strata on the 3090 | evaluated 2026-12-10 (#20): Ollama 0.40.21 rejected, Strata stays; see "Ollama vs Strata on the 3090" |
 
 Architecture diagrams: [`docs/architecture.md`](docs/architecture.md). Designs and plans: `docs/superpowers/specs/`, `docs/superpowers/plans/`.
 Research notes: `docs/research/`. Benchmarks: `docs/benchmarks.md`.
@@ -160,7 +161,9 @@ single preset.
 
 - **Live checks** (`scripts/strata_live_checks.py`, through the tailnet URL, 2026-12-10):
   multi_turn_tools, parallel_tools, stream_tools, thinking_off, long_sampled, auth_required
-  and over_128k all passed.
+  and over_128k all passed. Checks run at temperature 0 (except long_sampled), and
+  parallel_tools passes if any of 3 tries makes two or more calls: in one sample the model
+  sometimes chooses a single call.
 - **Re-measure presets:** switch to llama.cpp first (the eval refuses to run unless
   `ENGINE=llama.cpp`), then `scripts/strata_eval.sh --only S5 --skip-sweep`.
 - **Upgrades:** Strata stays pinned. Run the pack check, smoke test and bench before serving
@@ -191,6 +194,35 @@ scripts/strata_eval.sh        # the whole evaluation; takes llm (and the tailnet
 ```
 
 Since 2026-12-10 `llm.service` runs Strata (see "Strata on the 3090" above); llama.cpp stays installed for rollback.
+
+## Ollama vs Strata on the 3090 (evaluation)
+
+Could Ollama replace Strata as the 3090 engine? **No (FAIL).** On the verdict config (`ollama-2`: 2 parallel
+slots of 131072) decode was 0.37× (code), 0.46× (prose) and 0.22× (long100k) of Strata, and long100k
+time to first token was 2.01×. `two_agents` took 1.65× Strata's wall time (7.9 s against Strata's serial
+4.7 s). A short chat request behind a long document waited 43.9 s for its first token (bar: 5.0 s).
+Ollama 0.40.21 put only about 19 of 30 GB on the GPU. It passed function (all live checks except
+auth, which needs a proxy because Ollama has no API key), context (96,445 prompt tokens, not
+truncated) and swap. The `llama.cpp-np2` config (2 slots of 131072) ran out of GPU memory at start.
+Strata stays the 3090 engine. Full tables: `bench/results/engine-compare-summary.md`;
+design: `docs/superpowers/specs/2026-12-10-ollama-3090-design.md`; other numbers: `docs/benchmarks.md`.
+
+- **Install:** `scripts/setup_ollama.sh` (pinned and checksummed, no sudo) unpacks Ollama into
+  `~/.local/ollama-<ver>` and merges the split GGUF into `models/ollama/` (git-ignored). Versions and paths
+  are in `config/ollama.env`.
+- **Env:** the run sets `OLLAMA_HOST=127.0.0.1:11434`, flash attention, q8_0 KV cache and
+  `OLLAMA_NUM_PARALLEL` per config. Ollama has no API key, so a remote setup would need a proxy.
+- **llama.cpp `max`** (no `-np`, as the rollback service) ran 4 slots sharing its 196608 KV pool
+  by default. In that run its short chat behind the long document got a first token in 4.9 s but
+  then decoded at 7.3 t/s (done at 74.9 s), and `two_agents` took 7.2 s (1.51× Strata). The
+  summary file labels it 1 slot because it predates the parser fix; the server log shows
+  `n_slots = 4`.
+- **Disk:** `ollama create` copies the merged GGUF into `models/ollama/store`, a second ~30 GB copy
+  next to the ~30 GB `models/ollama/Qwen4-35B-A3B-UD-IQ4_XS.gguf`. `ollama rm` the models (or
+  delete the store) to reclaim it.
+- **Re-run:** `scripts/engine_compare.sh [--only cfg,...] [--runs 3] [--skip-live]`. It takes `llm` (and
+  the tailnet endpoint) offline, runs each engine alone on 8081 (Strata), 8082 (llama.cpp) and 11434
+  (Ollama), writes the summary, and restores `llm`.
 
 ## Mac setup
 
@@ -319,10 +351,19 @@ to first token on the ~97K-token document. The figures are copied from the measu
 | Strata `max` | 275.5 | 203.9 | 428.7 | 274.8 | 253.1 | 23.7 s |
 | llama.cpp `max` | 123.2 | 91.7 | 197.8 | 127.1 | 120.1 | 64.9 s |
 
+Ollama 0.40.21 on the same 3090, same model file (UD-IQ4_XS), from the same-session engine
+comparison run (2026-12-10, `bench/results/engine-compare-summary.md`; see "Ollama vs Strata on
+the 3090" above). Its tool call shows no decode rate: Ollama sends the call in one chunk.
+
+| engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
+|---|---|---|---|---|---|---|
+| Ollama `ollama-1` (1 slot of 196608) | 107.8 | 107.3 | — | 83.6 | 56.7 | 35.8 s |
+| Ollama `ollama-2` (2 slots of 131072) | 100.0 | 98.7 | — | 79.0 | 55.6 | 46.5 s |
+
 **MacBook M5 Max (64 GB), `long` preset (128K context), 2026-12-10, back to back, one engine
 loaded at a time** (`run=ollama-comparison`). Strata, llama.cpp and Ollama GGUF run our
-UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like. There is no
-Ollama data for the 3090.
+UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like. For Ollama
+on the 3090, see the table above.
 
 | engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
 |---|---|---|---|---|---|---|

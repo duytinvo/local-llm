@@ -108,3 +108,18 @@ def test_cell_passing_row_without_decode_shows_dash_not_failure():
 def test_cell_failed_row_is_still_marked():
     r = {"workload": "tool", "ok": False, "decode_tps": None, "ttft_s": None}
     assert report._cell(r) == "✗"
+
+
+def test_latest_records_ignores_measured_memory_in_config():
+    # Memory peaks are measurements stored in config (strata_eval, engine_compare); a re-run
+    # with different peaks replaces the earlier row instead of adding a second one.
+    a = {**REC, "config": {"mtp_n": 2, "peak_rss_mib": 100, "peak_vram_mib": 1, "own_swap_mib": 0,
+                           "system_swap_growth_mib": 0}, "ts": "t0"}
+    b = {**REC, "config": {"mtp_n": 2, "peak_rss_mib": 105, "peak_vram_mib": 2, "own_swap_mib": 1,
+                           "system_swap_growth_mib": 3}, "ts": "t1"}
+    c = {**REC, "config": {"mtp_n": 2, "rss_mib": 1, "vram_mib": 2, "swap_growth_mib": 0,
+                           "proc_swap_mib": 0}, "ts": "t2"}
+    d = {**REC, "config": {"mtp_n": 2, "rss_mib": 9, "vram_mib": 8, "swap_growth_mib": 7,
+                           "proc_swap_mib": 6}, "ts": "t3"}
+    assert report.latest_records([a, b]) == [b]
+    assert report.latest_records([c, d]) == [d]

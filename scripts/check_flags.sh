@@ -6,7 +6,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLAMA_SERVER="${LLAMA_SERVER:-$ROOT/llama.cpp/build/bin/llama-server}"
 
 REQUIRED=(--override-tensor --load-mode --lazy-mode --n-cpu-moe --spec-type draft-mtp
-          --spec-draft-n-max --flash-attn --jinja --mmproj --api-key-file --metrics)
+          --spec-draft-n-max --flash-attn --jinja --mmproj --api-key-file --metrics
+          --parallel --kv-unified --kv-unified-per-slot)
 OPTIONAL=(--moe-cache-mib --reasoning)
 
 HELP="$("$LLAMA_SERVER" --help 2>&1 || true)"
