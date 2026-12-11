@@ -96,14 +96,18 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 
 Each cell: decode tok/s / time to first token; long documents also show how fast the prompt was read.
 
-| workload | strata 3f72fa282 · max · Dec 10 12:30 | strata 3f72fa282 · long · Dec 10 10:41 | strata 3f72fa282 · long · Dec 10 10:36 | llama.cpp f7c9e791e · max · Dec 10 01:10 | llama.cpp f7c9e791e · long · Dec 10 01:03 | llama.cpp f7c9e791e · fast · Dec 10 00:44 | llama.cpp f7c9e791e · long · Dec 10 00:43 |
-|---|---|---|---|---|---|---|---|
-| code | 275.5 / 0.15 s | 254.4 / 0.14 s | 261.1 / 0.15 s | 123.2 / 0.28 s | 141.2 / 0.23 s | 193.2 / 0.12 s | 164.2 / 0.19 s |
-| prose | 203.9 / 0.18 s | 203.8 / 0.19 s | 201.2 / 0.18 s | 91.7 / 0.27 s | 101.5 / 0.22 s | 143.0 / 0.12 s | 112.3 / 0.18 s |
-| tool call | 428.7 / 0.20 s | 367.7 / 0.20 s | 374.5 / 0.20 s | 197.8 / 0.21 s | 228.8 / 0.17 s | 301.2 / 0.13 s | ✗ |
-| ~32K-token document | 274.8 / 7.0 s (4,394 tok/s read) | 271.7 / 7.0 s (4,396 tok/s read) | 269.9 / 7.2 s (4,276 tok/s read) | 127.1 / 20.6 s (1,500 tok/s read) | 143.3 / 17.5 s (1,768 tok/s read) | 182.5 / 10.7 s (2,894 tok/s read) | ✗ |
-| ~100K-token document | 253.1 / 23.7 s (4,069 tok/s read) | 250.6 / 23.4 s (4,126 tok/s read) | 260.0 / 24.0 s (4,024 tok/s read) | 120.1 / 64.9 s (1,486 tok/s read) | 132.4 / 55.2 s (1,747 tok/s read) | — | ✗ |
+| workload | ollama 0.40.21 · ollama-2 · Dec 10 19:49 | ollama 0.40.21 · ollama-1 · Dec 10 19:41 | llama.cpp f7c9e791e · max · Dec 10 19:28 | strata 3f72fa282 · max · Dec 10 19:23 | strata 3f72fa282 · max · Dec 10 12:30 | strata 3f72fa282 · long · Dec 10 10:41 | strata 3f72fa282 · long · Dec 10 10:36 | llama.cpp f7c9e791e · max · Dec 10 01:10 | llama.cpp f7c9e791e · long · Dec 10 01:03 | llama.cpp f7c9e791e · fast · Dec 10 00:44 | llama.cpp f7c9e791e · long · Dec 10 00:43 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| code | 100.0 / 0.16 s | 107.8 / 0.12 s | 124.8 / 0.28 s | 266.9 / 0.15 s | 275.5 / 0.15 s | 254.4 / 0.14 s | 261.1 / 0.15 s | 123.2 / 0.28 s | 141.2 / 0.23 s | 193.2 / 0.12 s | 164.2 / 0.19 s |
+| prose | 98.7 / 0.16 s | 107.3 / 0.12 s | 89.9 / 0.28 s | 214.5 / 0.18 s | 203.9 / 0.18 s | 203.8 / 0.19 s | 201.2 / 0.18 s | 91.7 / 0.27 s | 101.5 / 0.22 s | 143.0 / 0.12 s | 112.3 / 0.18 s |
+| tool call | — / 0.35 s | — / 0.33 s | 195.9 / 0.21 s | 439.1 / 0.21 s | 428.7 / 0.20 s | 367.7 / 0.20 s | 374.5 / 0.20 s | 197.8 / 0.21 s | 228.8 / 0.17 s | 301.2 / 0.13 s | ✗ |
+| ~32K-token document | 79.0 / 14.1 s (2,193 tok/s read) | 83.6 / 10.7 s (2,883 tok/s read) | 132.1 / 20.0 s (1,545 tok/s read) | 281.5 / 6.8 s (4,555 tok/s read) | 274.8 / 7.0 s (4,394 tok/s read) | 271.7 / 7.0 s (4,396 tok/s read) | 269.9 / 7.2 s (4,276 tok/s read) | 127.1 / 20.6 s (1,500 tok/s read) | 143.3 / 17.5 s (1,768 tok/s read) | 182.5 / 10.7 s (2,894 tok/s read) | ✗ |
+| ~100K-token document | 55.6 / 46.5 s (2,072 tok/s read) | 56.7 / 35.8 s (2,692 tok/s read) | 117.3 / 67.2 s (1,435 tok/s read) | 249.3 / 23.1 s (4,168 tok/s read) | 253.1 / 23.7 s (4,069 tok/s read) | 250.6 / 23.4 s (4,126 tok/s read) | 260.0 / 24.0 s (4,024 tok/s read) | 120.1 / 64.9 s (1,486 tok/s read) | 132.4 / 55.2 s (1,747 tok/s read) | — | ✗ |
 
+- ollama 0.40.21 · ollama-2 · Dec 10 19:49: compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"}
+- ollama 0.40.21 · ollama-1 · Dec 10 19:41: compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"}
+- llama.cpp f7c9e791e · max · Dec 10 19:28: compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}}
+- strata 3f72fa282 · max · Dec 10 19:23: compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}}
 - strata 3f72fa282 · max · Dec 10 12:30: ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596
 - strata 3f72fa282 · long · Dec 10 10:41: ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=33785 spec=3 spec_min_p=0.35 swap_growth_mib=14 vision=cpu vram_mib=20787
 - strata 3f72fa282 · long · Dec 10 10:36: ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597
@@ -153,6 +157,11 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 | llama.cpp f7c9e791e | max | MAX_CTX=196608 MAX_KV=q8_0 MAX_MOE_CACHE_MIB=0 MAX_MTP_N=2 MAX_N_CPU_MOE=11 | long32k | 127.1 | 1500.4 | 20.596 | ✓ |
 | llama.cpp f7c9e791e | max | MAX_CTX=196608 MAX_KV=q8_0 MAX_MOE_CACHE_MIB=0 MAX_MTP_N=2 MAX_N_CPU_MOE=11 | prose | 91.7 | 225.4 | 0.274 | ✓ |
 | llama.cpp f7c9e791e | max | MAX_CTX=196608 MAX_KV=q8_0 MAX_MOE_CACHE_MIB=0 MAX_MTP_N=2 MAX_N_CPU_MOE=11 | tool | 197.8 | 907.5 | 0.207 | ✓ |
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | code | 124.8 | 253.6 | 0.284 | ✓ |
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | long100k | 117.3 | 1434.6 | 67.23 | ✓ |
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | long32k | 132.1 | 1544.7 | 20.005 | ✓ |
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | prose | 89.9 | 223.6 | 0.277 | ✓ |
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | tool | 195.9 | 917.5 | 0.207 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=0 n_cpu_moe=4 | code | 104.5 | 398.2 | 0.18 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=0 n_cpu_moe=4 | prose | 104.1 | 355.1 | 0.172 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=0 n_cpu_moe=6 | code | 98.0 | 347.8 | 0.208 | ✓ |
@@ -165,6 +174,16 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=2 n_cpu_moe=11 | prose | 94.4 | 227.0 | 0.273 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=2 n_cpu_moe=9 | code | 138.6 | 282.6 | 0.251 | ✓ |
 | llama.cpp f7c9e791e | max | moe_cache_mib=0 mtp_n=2 n_cpu_moe=9 | prose | 100.1 | 249.7 | 0.247 | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | code | 107.8 | 578.2 | 0.124 | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | long100k | 56.7 | 2691.7 | 35.831 | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | long32k | 83.6 | 2883.4 | 10.718 | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | prose | 107.3 | 510.0 | 0.122 | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | tool | — | 564.2 | 0.333 | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | code | 100.0 | 438.1 | 0.164 | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | long100k | 55.6 | 2072.2 | 46.542 | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | long32k | 79.0 | 2192.8 | 14.094 | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | prose | 98.7 | 394.5 | 0.156 | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | tool | — | 532.0 | 0.355 | ✓ |
 | strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=30703 spec=3 spec_min_p=0.35 swap_growth_mib=290 vision=cpu vram_mib=19543 | code | 279.1 | 486.9 | 0.146 | ✓ |
 | strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=30703 spec=3 spec_min_p=0.35 swap_growth_mib=290 vision=cpu vram_mib=19543 | prose | 198.6 | 339.9 | 0.179 | ✓ |
 | strata 3f72fa282 | fast | ctx=32768 kv=int8 proc_swap_mib=0 quant=UD-IQ3_XXS rss_mib=30703 spec=3 spec_min_p=0.35 swap_growth_mib=290 vision=cpu vram_mib=19543 | tool | 378.4 | 1008.1 | 0.188 | ✓ |
@@ -202,8 +221,28 @@ Each cell: decode tok/s / time to first token; long documents also show how fast
 | strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | long32k | 269.9 | 4275.7 | 7.228 | ✓ |
 | strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | prose | 201.2 | 335.8 | 0.182 | ✓ |
 | strata 3f72fa282 | long | ctx=131072 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37066 spec=3 spec_min_p=0.35 swap_growth_mib=263 vision=cpu vram_mib=23597 | tool | 374.5 | 950.3 | 0.199 | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | code | 266.9 | 493.6 | 0.147 | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | long100k | 249.3 | 4167.8 | 23.141 | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | long32k | 281.5 | 4555.0 | 6.784 | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | prose | 214.5 | 333.0 | 0.184 | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | tool | 439.1 | 907.9 | 0.208 | ✓ |
 | strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | code | 275.5 | 486.2 | 0.147 | ✓ |
 | strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | long100k | 253.1 | 4069.4 | 23.699 | ✓ |
 | strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | long32k | 274.8 | 4394.1 | 7.033 | ✓ |
 | strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | prose | 203.9 | 328.7 | 0.185 | ✓ |
 | strata 3f72fa282 | max | ctx=196608 kv=int8 proc_swap_mib=0 quant=UD-IQ4_XS rss_mib=37070 spec=3 spec_min_p=0.35 swap_growth_mib=0 vision=cpu vram_mib=23596 | tool | 428.7 | 934.0 | 0.202 | ✓ |
+
+### Parallel scenarios
+
+two_agents: two `code` requests start together. chat_behind_doc: a `long100k` request starts, a short `prose` request follows. Per request: TTFT / total time.
+
+| engine | preset | config | scenario | wall s | requests | ok |
+|---|---|---|---|---|---|---|
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | chat_behind_doc | 76.863 | long100k 69.107 / 75.76 s; prose 4.912 / 74.863 s | ✓ |
+| llama.cpp f7c9e791e | max | compare=llama.cpp-max ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=25856 peak_vram_mib=23280 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | two_agents | 7.166 | code 1.005 / 7.166 s; code 1.079 / 7.116 s | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | chat_behind_doc | 49.827 | long100k 35.448 / 44.441 s; prose 42.917 / 47.827 s | ✓ |
+| ollama 0.40.21 | ollama-1 | compare=ollama-1 ctx=196608 own_swap_mib=12 parallel=1 peak_rss_mib=21797 peak_vram_mib=23167 quant=UD-IQ4_XS system_swap_growth_mib=314 thinking_off={"reasoning_effort": "none"} | two_agents | 10.49 | code 0.521 / 5.429 s; code 5.565 / 10.49 s | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | chat_behind_doc | 58.444 | long100k 46.0 / 58.444 s; prose 43.943 / 56.421 s | ✓ |
+| ollama 0.40.21 | ollama-2 | compare=ollama-2 ctx=131072 own_swap_mib=0 parallel=2 peak_rss_mib=18176 peak_vram_mib=23192 quant=UD-IQ4_XS system_swap_growth_mib=0 thinking_off={"reasoning_effort": "none"} | two_agents | 7.851 | code 1.32 / 7.85 s; code 1.321 / 7.85 s | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | chat_behind_doc | 28.489 | long100k 23.326 / 25.382 s; prose 23.786 / 26.489 s | ✓ |
+| strata 3f72fa282 | max | compare=strata ctx=196608 own_swap_mib=0 parallel=1 peak_rss_mib=37992 peak_vram_mib=23597 quant=UD-IQ4_XS spec=3 spec_min_p=0.35 system_swap_growth_mib=0 thinking_off={"chat_template_kwargs": {"enable_thinking": false}} | two_agents | 4.745 | code 2.726 / 4.744 s; code 0.59 / 2.565 s | ✓ |
