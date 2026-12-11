@@ -9,9 +9,10 @@ README.md for setup and usage.
 
 Status: 1a, 1b and 1c are done. The `llm` systemd user service on the 3090 (on the tailnet)
 has run Strata v0.2.29 since 2026-12-10 (preset `max`, 192K); llama.cpp is the rollback
-engine. Ollama was evaluated on the 3090 and failed the replace-Strata bar (see README). 1b was merged via PRs #1 and #3. The Mac router starts Strata as its default local
-engine, with a llama.cpp fallback, and treats a remote `/health` with `"loaded": false` as
-down. Design: `docs/superpowers/specs/2026-12-10-strata-service-design.md`.
+engine. Ollama was evaluated on the 3090 and failed the replace-Strata bar (see README).
+1b was merged via PRs #1 and #3. The Mac router starts Strata as its default local engine,
+with a llama.cpp fallback, and treats a remote `/health` with `"loaded": false` as down.
+Design: `docs/superpowers/specs/2026-12-10-strata-service-design.md`.
 
 ## Commands
 

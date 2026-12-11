@@ -209,6 +209,14 @@ design: `docs/superpowers/specs/2026-12-10-ollama-3090-design.md`; other numbers
   are in `config/ollama.env`.
 - **Env:** the run sets `OLLAMA_HOST=127.0.0.1:11434`, flash attention, q8_0 KV cache and
   `OLLAMA_NUM_PARALLEL` per config. Ollama has no API key, so a remote setup would need a proxy.
+- **llama.cpp `max`** (no `-np`, as the rollback service) ran 4 slots sharing its 196608 KV pool
+  by default. In that run its short chat behind the long document got a first token in 4.9 s but
+  then decoded at 7.3 t/s (done at 74.9 s), and `two_agents` took 7.2 s (1.51× Strata). The
+  summary file labels it 1 slot because it predates the parser fix; the server log shows
+  `n_slots = 4`.
+- **Disk:** `ollama create` copies the merged GGUF into `models/ollama/store`, a second ~30 GB copy
+  next to the ~30 GB `models/ollama/Qwen4-35B-A3B-UD-IQ4_XS.gguf`. `ollama rm` the models (or
+  delete the store) to reclaim it.
 - **Re-run:** `scripts/engine_compare.sh [--only cfg,...] [--runs 3] [--skip-live]`. It takes `llm` (and
   the tailnet endpoint) offline, runs each engine alone on 8081 (Strata), 8082 (llama.cpp) and 11434
   (Ollama), writes the summary, and restores `llm`.
@@ -340,10 +348,19 @@ to first token on the ~97K-token document. The figures are copied from the measu
 | Strata `max` | 275.5 | 203.9 | 428.7 | 274.8 | 253.1 | 23.7 s |
 | llama.cpp `max` | 123.2 | 91.7 | 197.8 | 127.1 | 120.1 | 64.9 s |
 
+Ollama 0.40.21 on the same 3090, same model file (UD-IQ4_XS), from the same-session engine
+comparison run (2026-12-10, `bench/results/engine-compare-summary.md`; see "Ollama vs Strata on
+the 3090" above). Its tool call shows no decode rate: Ollama sends the call in one chunk.
+
+| engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
+|---|---|---|---|---|---|---|
+| Ollama `ollama-1` (1 slot of 196608) | 107.8 | 107.3 | — | 83.6 | 56.7 | 35.8 s |
+| Ollama `ollama-2` (2 slots of 131072) | 100.0 | 98.7 | — | 79.0 | 55.6 | 46.5 s |
+
 **MacBook M5 Max (64 GB), `long` preset (128K context), 2026-12-10, back to back, one engine
 loaded at a time** (`run=ollama-comparison`). Strata, llama.cpp and Ollama GGUF run our
-UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like. There is no
-Ollama data for the 3090.
+UD-Q4_K_XL; Ollama MLX runs Ollama's own NVFP4 build, so it isn't like-for-like. For Ollama
+on the 3090, see the table above.
 
 | engine | code | prose | tool | long32k | long100k | ~97K-token doc, first token |
 |---|---|---|---|---|---|---|
