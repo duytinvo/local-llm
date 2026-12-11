@@ -13,9 +13,16 @@ def _config_str(config: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in sorted(config.items())) or "-"
 
 
+# Memory peaks that strata_eval and engine_compare store in config: measurements, not settings,
+# so they don't make a re-run a distinct config.
+MEASURED_CONFIG_KEYS = {"rss_mib", "vram_mib", "swap_growth_mib", "proc_swap_mib",
+                        "peak_rss_mib", "peak_vram_mib", "own_swap_mib", "system_swap_growth_mib"}
+
+
 def _key(r: dict) -> tuple:
+    config = {k: v for k, v in r["config"].items() if k not in MEASURED_CONFIG_KEYS}
     return (r["machine"], r["engine"], r["engine_version"], r["preset"],
-            json.dumps(r["config"], sort_keys=True), r["workload"])
+            json.dumps(config, sort_keys=True), r["workload"])
 
 
 def latest_records(records: list[dict]) -> list[dict]:

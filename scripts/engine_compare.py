@@ -1090,6 +1090,10 @@ def main(argv: list[str] | None = None) -> int:
         rc = 130
     except ArchitectureUnsupported as e:
         aborted = f"Ollama cannot load this model's architecture: {e}"
+        # A result, not a gap: every Ollama config that didn't finish fails with this error.
+        for n in args.only:
+            if CONFIGS[n].engine == "ollama" and n not in results:
+                results[n] = ConfigResult(CONFIGS[n], None, {}, {}, {}, {}, aborted, [])
         log(f"ABORT: {aborted}; it cannot replace Strata on this version")
         rc = 1
     except RunAbort as e:

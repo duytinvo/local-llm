@@ -719,7 +719,9 @@ def test_architecture_unsupported_aborts_run(rt, monkeypatch, capsys):
     assert not strata_eval.port_open(rt["ports"]["OLLAMA"])
     summary = (rt["tmp"] / "summary.md").read_text()  # written even though the run aborted
     assert "aborted: Ollama cannot load this model's architecture" in summary
-    assert "## ollama-1" not in summary
+    # Not fitting the architecture is a result: the candidate fails instead of "undecided".
+    assert "replace Strata? FAIL" in summary
+    assert "undecided" not in summary.split("## ")[0]
 
 
 def test_vram_not_freed_aborts_before_starting(rt, monkeypatch, capsys):
